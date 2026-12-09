@@ -1,0 +1,496 @@
+using System.Numerics;
+
+namespace LithophaneGUI.Core;
+
+/// <summary>Orthonormal face frame (normal, u=photo-right, v=photo-up) with U×V=N,
+/// so a photo placed with u→right / v→up reads correctly when viewed from outside.</summary>
+public readonly record struct FaceAxes(Vector3 Normal, Vector3 U, Vector3 V)
+{
+    public static FaceAxes For(FaceDirection d) => d switch
+    {
+        FaceDirection.PosZ => new(Vector3.UnitZ, Vector3.UnitX, Vector3.UnitY),
+        FaceDirection.NegZ => new(new Vector3(0, 0, -1), new Vector3(-1, 0, 0), Vector3.UnitY),
+        FaceDirection.PosX => new(Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ),
+        FaceDirection.NegX => new(new Vector3(-1, 0, 0), new Vector3(0, -1, 0), Vector3.UnitZ),
+        FaceDirection.PosY => new(Vector3.UnitY, new Vector3(-1, 0, 0), Vector3.UnitZ),
+        _ => new(new Vector3(0, -1, 0), Vector3.UnitX, Vector3.UnitZ),
+    };
+
+    public Vector3 Point(double u, double v, double t) => U * (float)u + V * (float)v + Normal * (float)t;
+    public double CoordU(Vector3 p) => Vector3.Dot(p, U);
+    public double CoordV(Vector3 p) => Vector3.Dot(p, V);
+    public double CoordN(Vector3 p) => Vector3.Dot(p, Normal);
+}
+
+/// <summary>Maps face-plane millimetres (relative to the photo rectangle centre) to image UV (Prompt 2).</summary>
+public sealed class PhotoMapping
+{
+    private readonly double _rectW, _rectH, _imgW, _imgH;
+    private readonly LithophaneSettings _s;
+    private readonly bool _effectiveMirror;
+
+    public PhotoMapping(GrayImage img, double rectW, double rectH, LithophaneSettings s, bool effectiveMirror)
+    {
+        _imgW = Math.Max(1, img.Width); _imgH = Math.Max(1, img.Height);
+        _rectW = Math.Max(1e-9, rectW); _rectH = Math.Max(1e-9, rectH);
+        _s = s; _effectiveMirror = effectiveMirror;
+    }
+
+    /// <param name="relU">mm along photo-right from rectangle centre (before rotation/offset).</param>
+    /// <param name="relV">mm along photo-up from rectangle centre.</param>
+    /// <returns>(pu, pvTop) in image space; pu 0=left, pvTop 0=top. May fall outside [0,1] when outside the photo.</returns>
+    public (double Pu, double PvTop) Map(double relU, double relV)
+    {
+        double rad = -_s.CustomStlRotation * Math.PI / 180.0;
+        double cos = Math.Cos(rad), sin = Math.Sin(rad);
+        double x = (relU * cos - relV * sin - _s.CustomStlOffsetX) * 100.0 / Math.Max(1e-9, _s.CustomStlScalePercent);
+        double y = (relU * sin + relV * cos - _s.CustomStlOffsetY) * 100.0 / Math.Max(1e-9, _s.CustomStlScalePercent);
+
+        double photoWmm, photoHmm, centreU = 0.5, centreVTop = 0.5;
+        switch (_s.CustomStlPhotoPlacement)
+        {
+            case PhotoPlacement.Stretch:
+                photoWmm = _rectW; photoHmm = _rectH; break;
+            case PhotoPlacement.Fill:
+            {
+                double scale = Math.Max(_rectW / _imgW, _rectH / _imgH);
+                photoWmm = _imgW * scale; photoHmm = _imgH * scale;
+                double fracU = Math.Clamp(_rectW / photoWmm, 0, 1);
+                double fracV = Math.Clamp(_rectH / photoHmm, 0, 1);
+                centreU = Math.Clamp(Math.Clamp(_s.FocalX, 0, 1), fracU / 2, 1 - fracU / 2);
+                centreVTop = Math.Clamp(Math.Clamp(_s.FocalY, 0, 1), fracV / 2, 1 - fracV / 2);
+                break;
+            }
+            default: // Fit
+            {
+                double scale = Math.Min(_rectW / _imgW, _rectH / _imgH);
+                photoWmm = _imgW * scale; photoHmm = _imgH * scale;
+                break;
+            }
+        }
+        double pu = centreU + x / photoWmm;
+        double pvTop = centreVTop - y / photoHmm;
+        if (_effectiveMirror) pu = 1 - pu;
+        if (_s.MirrorX) pu = 1 - pu;
+        if (_s.FlipY) pvTop = 1 - pvTop;
+        return (pu, pvTop);
+    }
+
+    public bool Inside(double pu, double pvTop) => pu >= 0 && pu <= 1 && pvTop >= 0 && pvTop <= 1;
+}
+
+/// <summary>Generators for FaceRelief (Prompt 2) and WrapDisplacement (Prompt 3).</summary>
+public static class CustomStlModes
+{
+    // ------------------------------------------------------------------ Prompt 2
+
+    public static (Mesh Mesh, ImportReport Report) GenerateFaceRelief(
+        GrayImage img, LithophaneSettings s, int maxNodes = int.MaxValue, CancellationToken ct = default)
+    {
+        var (body, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+        if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
+        var axes = FaceAxes.For(s.CustomStlFaceDirection);
+        var (bMin, bMax) = body.Bounds();
+
+        double uMin = body.Vertices.Min(v => axes.CoordU(v)) + Math.Max(0, s.CustomStlInset);
+        double uMax = body.Vertices.Max(v => axes.CoordU(v)) - Math.Max(0, s.CustomStlInset);
+        double vMin = body.Vertices.Min(v => axes.CoordV(v)) + Math.Max(0, s.CustomStlInset);
+        double vMax = body.Vertices.Max(v => axes.CoordV(v)) - Math.Max(0, s.CustomStlInset);
+        if (uMax - uMin < 0.1 || vMax - vMin < 0.1)
+            throw new InvalidOperationException("Face rectangle is degenerate after inset (inset larger than the face?).");
+
+        double res = Math.Max(0.05, s.Resolution) / MeshSimplifier.AdaptiveStep(img, s.AdaptiveResolution);
+        int nu = Math.Max(2, (int)Math.Round((uMax - uMin) * res) + 1);
+        int nv = Math.Max(2, (int)Math.Round((vMax - vMin) * res) + 1);
+        if ((long)nu * nv > maxNodes && maxNodes > 0)
+        {
+            double f = Math.Sqrt((double)maxNodes / ((double)nu * nv));
+            nu = Math.Max(2, (int)(nu * f)); nv = Math.Max(2, (int)(nv * f));
+        }
+
+        var query = new SurfaceHeightQuery(body, axes, uMin, uMax, vMin, vMax, nu, nv);
+        var mapping = new PhotoMapping(img, uMax - uMin, vMax - vMin, s, effectiveMirror: false);
+        double gamma = Math.Clamp(s.Gamma, 0.1, 10);
+        double centreU = (uMin + uMax) / 2, centreV = (vMin + vMax) / 2;
+        double depth = Math.Max(0, s.CustomStlRaiseDepth);
+        double embed = Math.Max(0, s.CustomStlEmbedDepth);
+
+        var relief = new float[nu * nv];
+        var basePos = new Vector3[nu * nv];
+        ct.ThrowIfCancellationRequested();
+        for (int j = 0; j < nv; j++)
+        {
+            double v = vMin + (vMax - vMin) * j / (nv - 1);
+            for (int i = 0; i < nu; i++)
+            {
+                double u = uMin + (uMax - uMin) * i / (nu - 1);
+                double tSurf = query.HeightAt(u, v);
+                var (pu, pvTop) = mapping.Map(u - centreU, v - centreV);
+                double lum01 = 0;
+                if (mapping.Inside(pu, pvTop))
+                {
+                    double px = pu * img.Width, py = pvTop * img.Height;
+                    if (s.AlphaMode != AlphaMode.BlendWhite && img.SampleAlpha(px, py) < 0.999)
+                        lum01 = s.AlphaMode == AlphaMode.TransparentFull ? 1 : 0;
+                    else
+                    {
+                        lum01 = img.Sample(px, py);
+                        if (gamma != 1) lum01 = Math.Pow(Math.Clamp(lum01, 0, 1), gamma);
+                        if (s.Negative) lum01 = 1 - lum01;
+                    }
+                }
+                double relief01 = s.CustomStlReliefInversion == ReliefInversion.Inverted ? 1 - lum01 : lum01;
+                int k = j * nu + i;
+                relief[k] = (float)(depth * relief01);
+                basePos[k] = axes.Point(u, v, tSurf - embed);
+            }
+        }
+        ct.ThrowIfCancellationRequested();
+
+        var reliefMesh = new Mesh();
+        LithophaneGenerator.AddSlab(reliefMesh, nu, nv, false,
+            (i, j) => (basePos[j * nu + i], axes.Normal),
+            (i, j) => (float)(embed + relief[j * nu + i]));
+        if (reliefMesh.SignedVolume() < 0) reliefMesh.FlipWinding();
+
+        var combined = body.Clone();
+        combined.SetInitialPart(MeshPart.CustomBody);
+        combined.Append(reliefMesh, MeshPart.CustomRelief);
+        return (combined, report);
+    }
+
+    /// <summary>Heightfield query: outermost body surface along −normal, bucketed by face-plane cell.</summary>
+    private sealed class SurfaceHeightQuery
+    {
+        private readonly Mesh _mesh;
+        private readonly FaceAxes _axes;
+        private readonly double _uMin, _vMin, _cellU, _cellV;
+        private readonly int _cols, _rows;
+        private readonly Dictionary<(int, int), List<int>> _buckets = new();
+        private readonly double _farT;
+
+        public SurfaceHeightQuery(Mesh mesh, FaceAxes axes, double uMin, double uMax, double vMin, double vMax, int nu, int nv)
+        {
+            _mesh = mesh; _axes = axes; _uMin = uMin; _vMin = vMin;
+            _cols = Math.Max(1, nu); _rows = Math.Max(1, nv);
+            _cellU = Math.Max(1e-9, (uMax - uMin) / _cols);
+            _cellV = Math.Max(1e-9, (vMax - vMin) / _rows);
+            var (mn, mx) = mesh.Bounds();
+            _farT = Math.Max(axes.CoordN(mn), axes.CoordN(mx)) + 5;
+            for (int t = 0; t < mesh.TriangleCount; t++)
+            {
+                var a = mesh.Vertices[mesh.Indices[3 * t]];
+                var b = mesh.Vertices[mesh.Indices[3 * t + 1]];
+                var c = mesh.Vertices[mesh.Indices[3 * t + 2]];
+                double u0 = Math.Min(axes.CoordU(a), Math.Min(axes.CoordU(b), axes.CoordU(c)));
+                double u1 = Math.Max(axes.CoordU(a), Math.Max(axes.CoordU(b), axes.CoordU(c)));
+                double v0 = Math.Min(axes.CoordV(a), Math.Min(axes.CoordV(b), axes.CoordV(c)));
+                double v1 = Math.Max(axes.CoordV(a), Math.Max(axes.CoordV(b), axes.CoordV(c)));
+                int i0 = ClampI((u0 - uMin) / _cellU, _cols), i1 = ClampI((u1 - uMin) / _cellU, _cols);
+                int j0 = ClampI((v0 - vMin) / _cellV, _rows), j1 = ClampI((v1 - vMin) / _cellV, _rows);
+                for (int j = j0; j <= j1; j++)
+                    for (int i = i0; i <= i1; i++)
+                    {
+                        if (!_buckets.TryGetValue((i, j), out var l)) _buckets[(i, j)] = l = new List<int>();
+                        l.Add(t);
+                    }
+            }
+        }
+
+        private int ClampI(double f, int n) => Math.Clamp((int)Math.Floor(f), 0, n - 1);
+
+        public double HeightAt(double u, double v)
+        {
+            int ci = ClampI((u - _uMin) / _cellU, _cols);
+            int cj = ClampI((v - _vMin) / _cellV, _rows);
+            double best = double.NegativeInfinity;
+            var origin = _axes.Point(u, v, _farT);
+            var dir = -_axes.Normal;
+            if (_buckets.TryGetValue((ci, cj), out var tris))
+                foreach (int t in tris)
+                {
+                    var a = _mesh.Vertices[_mesh.Indices[3 * t]];
+                    var b = _mesh.Vertices[_mesh.Indices[3 * t + 1]];
+                    var c = _mesh.Vertices[_mesh.Indices[3 * t + 2]];
+                    if (RayTri(origin, dir, a, b, c, out double dist))
+                    {
+                        double tn = _farT - dist;
+                        if (tn > best) best = tn;
+                    }
+                }
+            if (double.IsFinite(best)) return best;
+            // Fallback: nearest vertex in the face plane.
+            double bd = double.MaxValue; double bt = 0;
+            foreach (var vert in _mesh.Vertices)
+            {
+                double du = axesU(vert) - u, dv = axesV(vert) - v;
+                double d = du * du + dv * dv;
+                if (d < bd) { bd = d; bt = _axes.CoordN(vert); }
+            }
+            return bt;
+            double axesU(Vector3 p) => _axes.CoordU(p);
+            double axesV(Vector3 p) => _axes.CoordV(p);
+        }
+
+        private static bool RayTri(Vector3 origin, Vector3 dir, Vector3 a, Vector3 b, Vector3 c, out double dist)
+        {
+            dist = 0;
+            var e1 = b - a; var e2 = c - a;
+            var p = Vector3.Cross(dir, e2);
+            double det = Vector3.Dot(e1, p);
+            if (Math.Abs(det) < 1e-12) return false;
+            double inv = 1.0 / det;
+            var tv = origin - a;
+            double u = Vector3.Dot(tv, p) * (float)inv;
+            if (u < -1e-6 || u > 1 + 1e-6) return false;
+            var q = Vector3.Cross(tv, e1);
+            double v = Vector3.Dot(dir, q) * (float)inv;
+            if (v < -1e-6 || u + v > 1 + 1e-6) return false;
+            dist = Vector3.Dot(e2, q) * inv;
+            return dist >= 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ Prompt 3
+
+    public static (Mesh Mesh, ImportReport Report, List<Note> Notes) GenerateWrap(
+        GrayImage img, LithophaneSettings s, CancellationToken ct = default)
+    {
+        var (mesh, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+        if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
+        var notes = new List<Note>();
+
+        double avgEdge = AverageEdgeLength(mesh);
+        if (avgEdge > 2 && s.WrapSubdivisions == 0)
+            notes.Add(new Note(NoteKeys.WrapCoarseMesh, avgEdge));
+
+        if (s.WrapUv == WrapUvMapping.ExistingOrPlanar)
+            notes.Add(new Note(NoteKeys.WrapNoUv, 0));
+        var uvOf = MakeUvFunction(mesh, s, notes);
+        mesh = SubdivideAdaptive(mesh, img, s, uvOf, ct);
+
+        // Solidify if open (fill holes; if still open, add an inner shell).
+        if (!MeshAnalysis.Analyse(mesh).Watertight)
+        {
+            MeshAnalysis.FillHoles(mesh);
+            if (!MeshAnalysis.Analyse(mesh).Watertight && s.WrapWallThickness > 0)
+                Solidify(mesh, s.WrapWallThickness);
+        }
+
+        var normals = MeshAnalysis.VertexNormals(mesh);
+        var sharp = SharpVertices(mesh, s.WrapCreaseAngle);
+        double gamma = Math.Clamp(s.Gamma, 0.1, 10);
+        double sign = s.WrapInvert ? -1 : 1;
+
+        for (int i = 0; i < mesh.Vertices.Count; i++)
+        {
+            if ((i & 8191) == 0) ct.ThrowIfCancellationRequested();
+            var (pu, pvTop) = uvOf(mesh.Vertices[i]);
+            double px = pu * img.Width, py = pvTop * img.Height;
+            double lum;
+            if (s.AlphaMode != AlphaMode.BlendWhite && img.SampleAlpha(px, py) < 0.999)
+                lum = s.AlphaMode == AlphaMode.TransparentFull ? 1 : 0;
+            else
+            {
+                lum = s.WrapMirrorWrap && s.WrapUv is WrapUvMapping.Cylindrical or WrapUvMapping.Spherical
+                    ? img.SampleMirror(px, py) : img.Sample(px, py);
+                if (gamma != 1) lum = Math.Pow(Math.Clamp(lum, 0, 1), gamma);
+                if (s.Negative) lum = 1 - lum;
+            }
+            double disp = sign * s.WrapDepth * (lum - 0.5);
+            mesh.Vertices[i] += normals[i] * (float)disp;
+        }
+
+        // Optional Laplacian smoothing, skipping sharp (crease) vertices.
+        for (int pass = 0; pass < Math.Max(0, s.WrapSmoothingPasses); pass++)
+        {
+            var adj = Adjacency(mesh);
+            var orig = mesh.Vertices.ToArray();
+            for (int i = 0; i < mesh.Vertices.Count; i++)
+            {
+                if (sharp.Contains(i) || adj[i].Count == 0) continue;
+                var avg = Vector3.Zero;
+                foreach (int nb in adj[i]) avg += orig[nb];
+                avg /= adj[i].Count;
+                mesh.Vertices[i] = orig[i] + (avg - orig[i]) * 0.5f;
+            }
+        }
+
+        var result = mesh.Clone();
+        result.SetInitialPart(MeshPart.CustomBody);
+        if (result.SignedVolume() < 0) result.FlipWinding();
+        while (result.Thickness.Count < result.Vertices.Count) result.Thickness.Add(0);
+        while (result.Illumination.Count < result.Vertices.Count) result.Illumination.Add(1);
+        return (result, report, notes);
+    }
+
+    private static double AverageEdgeLength(Mesh mesh)
+    {
+        if (mesh.TriangleCount == 0) return 0;
+        double sum = 0;
+        for (int t = 0; t < mesh.TriangleCount; t++)
+        {
+            var a = mesh.Vertices[mesh.Indices[3 * t]];
+            var b = mesh.Vertices[mesh.Indices[3 * t + 1]];
+            var c = mesh.Vertices[mesh.Indices[3 * t + 2]];
+            sum += Vector3.Distance(a, b) + Vector3.Distance(b, c) + Vector3.Distance(c, a);
+        }
+        return sum / (3.0 * mesh.TriangleCount);
+    }
+
+    /// <summary>UV per point: returns (u, vTop), both nominally 0..1.</summary>
+    private static Func<Vector3, (double, double)> MakeUvFunction(Mesh mesh, LithophaneSettings s, List<Note> notes)
+    {
+        var (mn, mx) = mesh.Bounds();
+        var centre = (mn + mx) / 2;
+        double rangeZ = Math.Max(1e-9, mx.Z - mn.Z);
+        var axes = FaceAxes.For(s.CustomStlFaceDirection);
+        double uMinP = mesh.Vertices.Min(v => axes.CoordU(v)), uMaxP = mesh.Vertices.Max(v => axes.CoordU(v));
+        double vMinP = mesh.Vertices.Min(v => axes.CoordV(v)), vMaxP = mesh.Vertices.Max(v => axes.CoordV(v));
+        return s.WrapUv switch
+        {
+            WrapUvMapping.Spherical => p =>
+            {
+                var d = p - centre;
+                double r = Math.Max(1e-9, d.Length());
+                double u = Math.Atan2(d.Y, d.X) / (2 * Math.PI) + 0.5;
+                double vTop = Math.Acos(Math.Clamp(d.Z / r, -1, 1)) / Math.PI;
+                return (u, vTop);
+            },
+            WrapUvMapping.Planar or WrapUvMapping.ExistingOrPlanar => p =>
+            {
+                double u = (axes.CoordU(p) - uMinP) / Math.Max(1e-9, uMaxP - uMinP);
+                double vTop = 1 - (axes.CoordV(p) - vMinP) / Math.Max(1e-9, vMaxP - vMinP);
+                return (u, vTop);
+            },
+            _ => p => // Cylindrical about Z through the bbox centre
+            {
+                double u = Math.Atan2(p.Y - centre.Y, p.X - centre.X) / (2 * Math.PI) + 0.5;
+                double vTop = 1 - (p.Z - mn.Z) / rangeZ;
+                return (u, vTop);
+            },
+        };
+    }
+
+    private static Mesh SubdivideAdaptive(Mesh mesh, GrayImage img, LithophaneSettings s,
+        Func<Vector3, (double, double)> uvOf, CancellationToken ct)
+    {
+        int levels = Math.Clamp(s.WrapSubdivisions, 0, 4);
+        var current = mesh;
+        for (int level = 0; level < levels; level++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var next = new Mesh();
+            next.Vertices.AddRange(current.Vertices);
+            while (next.Thickness.Count < next.Vertices.Count) next.Thickness.Add(0);
+            while (next.Illumination.Count < next.Vertices.Count) next.Illumination.Add(1);
+            var midCache = new Dictionary<(int, int), int>();
+            int Mid(int a, int b)
+            {
+                var key = a < b ? (a, b) : (b, a);
+                if (midCache.TryGetValue(key, out int id)) return id;
+                var p = current.Vertices[key.Item1]*0.5f + current.Vertices[key.Item2]*0.5f;
+                id = next.Vertices.Count;
+                midCache[key] = id;
+                next.Vertices.Add(p); next.Thickness.Add(0); next.Illumination.Add(1);
+                return id;
+            }
+            void Tri(int a, int b, int c) { next.Indices.Add(a); next.Indices.Add(b); next.Indices.Add(c); }
+            for (int t = 0; t < current.TriangleCount; t++)
+            {
+                int a = current.Indices[3 * t], b = current.Indices[3 * t + 1], c = current.Indices[3 * t + 2];
+                var centroid = (current.Vertices[a] + current.Vertices[b] + current.Vertices[c]) / 3;
+                var (pu, pv) = uvOf(centroid);
+                double px = pu * img.Width, py = pv * img.Height;
+                double gx = img.Sample(px + 1.5, py) - img.Sample(px - 1.5, py);
+                double gy = img.Sample(px, py + 1.5) - img.Sample(px, py - 1.5);
+                double grad = Math.Sqrt(gx * gx + gy * gy);
+                if (grad < 0.06) { Tri(a, b, c); continue; }
+                int ab = Mid(a, b), bc = Mid(b, c), ca = Mid(c, a);
+                Tri(a, ab, ca); Tri(ab, b, bc); Tri(ca, bc, c); Tri(ab, bc, ca);
+            }
+            current = next;
+        }
+        return current;
+    }
+
+    private static HashSet<int> SharpVertices(Mesh mesh, double creaseDeg)
+    {
+        double cosThresh = Math.Cos(Math.Clamp(creaseDeg, 0, 180) * Math.PI / 180);
+        var faceNormals = new Vector3[mesh.TriangleCount];
+        for (int t = 0; t < mesh.TriangleCount; t++)
+        {
+            var a = mesh.Vertices[mesh.Indices[3 * t]];
+            var b = mesh.Vertices[mesh.Indices[3 * t + 1]];
+            var c = mesh.Vertices[mesh.Indices[3 * t + 2]];
+            var n = Vector3.Cross(b - a, c - a);
+            faceNormals[t] = n.LengthSquared() > 1e-18 ? Vector3.Normalize(n) : Vector3.UnitZ;
+        }
+        var atVertex = new Dictionary<int, List<int>>();
+        for (int t = 0; t < mesh.TriangleCount; t++)
+            foreach (int idx in new[] { mesh.Indices[3 * t], mesh.Indices[3 * t + 1], mesh.Indices[3 * t + 2] })
+            {
+                if (!atVertex.TryGetValue(idx, out var l)) atVertex[idx] = l = new List<int>();
+                l.Add(t);
+            }
+        var sharp = new HashSet<int>();
+        foreach (var (v, tris) in atVertex)
+            for (int i = 0; i < tris.Count; i++)
+                for (int j = i + 1; j < tris.Count; j++)
+                    if (Vector3.Dot(faceNormals[tris[i]], faceNormals[tris[j]]) < cosThresh) { sharp.Add(v); break; }
+        return sharp;
+    }
+
+    private static List<int>[] Adjacency(Mesh mesh)
+    {
+        var sets = new HashSet<int>[mesh.Vertices.Count];
+        for (int i = 0; i < sets.Length; i++) sets[i] = new HashSet<int>();
+        for (int t = 0; t < mesh.TriangleCount; t++)
+        {
+            int a = mesh.Indices[3 * t], b = mesh.Indices[3 * t + 1], c = mesh.Indices[3 * t + 2];
+            sets[a].Add(b); sets[a].Add(c); sets[b].Add(a); sets[b].Add(c); sets[c].Add(a); sets[c].Add(b);
+        }
+        var result = new List<int>[sets.Length];
+        for (int i = 0; i < sets.Length; i++) result[i] = sets[i].ToList();
+        return result;
+    }
+
+    /// <summary>Adds an inward-offset inner shell stitched along boundary edges (open-mesh solidify).</summary>
+    private static void Solidify(Mesh mesh, double wallMm)
+    {
+        var normals = MeshAnalysis.VertexNormals(mesh);
+        int offset = mesh.Vertices.Count;
+        for (int i = 0; i < mesh.Vertices.Count; i++)
+        {
+            mesh.Vertices.Add(mesh.Vertices[i] - normals[i] * (float)wallMm);
+            mesh.Thickness.Add(0); mesh.Illumination.Add(1);
+        }
+        // Inner shell, reversed winding.
+        for (int t = 0; t < mesh.TriangleCount; t++)
+        {
+            int a = mesh.Indices[3 * t] + offset, b = mesh.Indices[3 * t + 1] + offset, c = mesh.Indices[3 * t + 2] + offset;
+            mesh.Indices.Add(a); mesh.Indices.Add(c); mesh.Indices.Add(b);
+        }
+        // Stitch boundary edges.
+        var edgeCount = new Dictionary<(int, int), int>();
+        void Count(int a, int b) { var k = a < b ? (a, b) : (b, a); edgeCount[k] = edgeCount.GetValueOrDefault(k) + 1; }
+        int outerTris = mesh.TriangleCount / 2;
+        for (int t = 0; t < outerTris; t++)
+        {
+            int a = mesh.Indices[3 * t], b = mesh.Indices[3 * t + 1], c = mesh.Indices[3 * t + 2];
+            Count(a, b); Count(b, c); Count(c, a);
+        }
+        for (int t = 0; t < outerTris; t++)
+        {
+            int a = mesh.Indices[3 * t], b = mesh.Indices[3 * t + 1], c = mesh.Indices[3 * t + 2];
+            foreach (var (u, v) in new[] { (a, b), (b, c), (c, a) })
+            {
+                var k = u < v ? (u, v) : (v, u);
+                if (edgeCount[k] != 1) continue;
+                int ui = u + offset, vi = v + offset;
+                mesh.Indices.Add(u); mesh.Indices.Add(v); mesh.Indices.Add(vi);
+                mesh.Indices.Add(u); mesh.Indices.Add(vi); mesh.Indices.Add(ui);
+            }
+        }
+    }
+}

@@ -11,6 +11,10 @@ public enum MeshPart
     Light,
     /// <summary>The foot under a lithophane without a light support; drawn like the lithophane.</summary>
     Stand,
+    /// <summary>Imported custom STL body (FaceRelief / Wrap modes).</summary>
+    CustomBody,
+    /// <summary>Relief shell generated on top of a custom body (FaceRelief mode).</summary>
+    CustomRelief,
 }
 
 /// <summary>One part of a mesh: a contiguous run of vertices and of triangles.</summary>
@@ -31,6 +35,9 @@ public sealed class Mesh
     public int TriangleCount => Indices.Count / 3;
 
     private readonly List<(MeshPart Kind, int VertexStart, int TriangleStart)> _parts = new();
+    /// <summary>Kind of the first part (triangles before the first appended part). Defaults to Lithophane.</summary>
+    public MeshPart InitialPart { get; private set; } = MeshPart.Lithophane;
+    public void SetInitialPart(MeshPart kind) => InitialPart = kind;
 
     /// <summary>Appended parts in order; triangles before the first entry belong to the lithophane.</summary>
     public IReadOnlyList<(MeshPart Kind, int VertexStart, int TriangleStart)> Parts => _parts;
@@ -39,7 +46,7 @@ public sealed class Mesh
     public List<PartRange> PartRanges()
     {
         var ranges = new List<PartRange>();
-        var kind = MeshPart.Lithophane;
+        var kind = InitialPart;
         int vStart = 0, tStart = 0;
         foreach (var (next, v, t) in _parts)
         {
@@ -59,6 +66,7 @@ public sealed class Mesh
         m.Illumination.AddRange(Illumination);
         m.Indices.AddRange(Indices);
         m._parts.AddRange(_parts);
+        m.InitialPart = InitialPart;
         return m;
     }
 

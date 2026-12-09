@@ -13,6 +13,9 @@ public static class NoteKeys
     public const string BaseHeightRaised = "BaseHeightRaised";
     public const string RecessLimited = "RecessLimited";
     public const string LampHoleReduced = "LampHoleReduced";
+    public const string WrapCoarseMesh = "WrapCoarseMesh";
+    public const string WrapNoUv = "WrapNoUv";
+    public const string CustomStlNotWatertight = "CustomStlNotWatertight";
 }
 
 /// <param name="Light">The light inside the support, for the preview only.</param>
@@ -46,9 +49,50 @@ public static class LithophaneGenerator
     /// hidden inside and too fine for the preview grid.
     /// </param>
     public static ModelParts GenerateParts(GrayImage image, LithophaneSettings s, int maxNodes = int.MaxValue,
-        int supportCells = 0, CancellationToken ct = default)
+        int supportCells = 0, CancellationToken ct = default, IProgress<double>? progress = null)
     {
-        var map = HeightMap.Build(image, s, maxNodes);
+        var processed = ImageProcessing.Apply(image, s);
+
+        // Custom STL modes (Prompts 1–3) do not use the slab pipeline.
+        if (s.Shape == ShapeType.FaceRelief)
+        {
+            var (frMesh, report) = CustomStlModes.GenerateFaceRelief(processed, s, maxNodes, ct);
+            progress?.Report(1);
+            var notes2 = new List<Note>();
+            if (!report.Watertight) notes2.Add(new(NoteKeys.CustomStlNotWatertight, report.BoundaryEdges));
+            return new ModelParts(frMesh, null, null, notes2);
+        }
+        if (s.Shape == ShapeType.WrapDisplacement)
+        {
+            var (wrapMesh, _, notes3) = CustomStlModes.GenerateWrap(processed, s, ct);
+            progress?.Report(1);
+            return new ModelParts(wrapMesh, null, null, notes3);
+        }
+
+        HeightMap map;
+        if (s.Shape == ShapeType.CustomStl)
+        {
+            var (imported, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+            if (!report.Success)
+                throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
+            var silProfile = SilhouetteProfile.Extract(imported, s.CustomStlAxis, 1.0);
+            double outScale = 1;
+            if (s.CustomStlScaleToFit)
+            {
+                double longest = Math.Max(silProfile.HeightMm, 2 * silProfile.MaxRadius);
+                outScale = longest > 1e-9 ? s.MaxSize / longest : 1;
+            }
+            double totalW = 2 * Math.PI * silProfile.MeanRadius * outScale;
+            double totalH = silProfile.HeightMm * outScale;
+            map = HeightMap.BuildSilhouette(processed, s, silProfile, outScale, totalW, totalH, maxNodes);
+            // Stash the profile on the settings-side via a thread-local is fragile;
+            // Surface.Create re-extracts (import is cached) with identical parameters.
+            _ = silProfile;
+        }
+        else
+        {
+            map = HeightMap.Build(processed, s, maxNodes);
+        }
         ct.ThrowIfCancellationRequested();
 
         var surface = Surface.Create(s, map.WidthMm, map.HeightMm);
@@ -105,6 +149,7 @@ public static class LithophaneGenerator
             }
         }
 
+        progress?.Report(1);
         return new ModelParts(mesh, support, light, notes);
     }
 

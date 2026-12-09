@@ -59,6 +59,8 @@
                   HorizontalContentAlignment="Center" Content="{l:T Export.All}"
                   Click="OnExportAllClick" IsEnabled="False" />
         </Grid>
+        <Button x:Name="CancelExportButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                Content="{l:T Dialog.Cancel}" Click="OnCancelExportClick" IsVisible="False" />
       </StackPanel>
 
       <ScrollViewer HorizontalScrollBarVisibility="Disabled">
@@ -141,6 +143,9 @@
                   <ComboBoxItem Content="{l:T Shape.Cylinder}" />
                   <ComboBoxItem Content="{l:T Shape.Heart}" />
                   <ComboBoxItem Content="{l:T Shape.Dome}" />
+                  <ComboBoxItem Content="{l:T Shape.CustomStl}" />
+                  <ComboBoxItem Content="{l:T Shape.FaceRelief}" />
+                  <ComboBoxItem Content="{l:T Shape.WrapDisplacement}" />
                 </ComboBox>
                 <TextBlock Classes="label" Grid.Row="1" Text="{l:T Model.MaxSize}" c:Help.Topic="MaxSize" />
                 <NumericUpDown x:Name="SizeBox" c:Help.Topic="MaxSize" Grid.Row="1" Grid.Column="1" Minimum="5" Maximum="1000"
@@ -172,6 +177,128 @@
             </StackPanel>
           </Expander>
 
+
+          <!-- Custom STL (Prompts 1-3, 5) -->
+          <Expander x:Name="CustomPanel" Header="{l:T Custom.Header}" IsExpanded="True" IsVisible="False">
+            <StackPanel Spacing="4">
+              <Button Content="{l:T Custom.ChooseStl}" Click="OnChooseStlClick" />
+              <TextBlock x:Name="CustomStlPathText" Classes="hint" Text="{l:T Custom.NoStl}" TextWrapping="Wrap" />
+              <TextBlock x:Name="CustomStlReportText" Classes="hint" TextWrapping="Wrap" />
+              <CheckBox x:Name="CustomEmbedCheck" Content="{l:T Custom.EmbedInProject}" IsChecked="True" IsCheckedChanged="OnSettingChanged" />
+              <TextBlock Classes="hint" Text="{l:T Custom.ModeHint}" />
+              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                <TextBlock Classes="label" Grid.Row="0" Text="{l:T Custom.Axis}" />
+                <ComboBox x:Name="CustomAxisCombo" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="X" /><ComboBoxItem Content="Y" /><ComboBoxItem Content="Z" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="1" Text="{l:T Custom.Scale}" />
+                <NumericUpDown x:Name="CustomScaleBox" Grid.Row="1" Grid.Column="1" Minimum="0.001" Maximum="100" Increment="0.1" Value="1" FormatString="0.###" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="2" Text="{l:T Custom.VerticalPlacement}" />
+                <ComboBox x:Name="CustomVertCombo" Grid.Row="2" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="{l:T Placement.Fit}" /><ComboBoxItem Content="{l:T Placement.Fill}" /><ComboBoxItem Content="{l:T Placement.Center}" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="3" Text="{l:T Custom.MarginTop}" />
+                <NumericUpDown x:Name="CustomMarginTopBox" Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="100" Increment="0.5" Value="3" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="4" Text="{l:T Custom.MarginBottom}" />
+                <NumericUpDown x:Name="CustomMarginBottomBox" Grid.Row="4" Grid.Column="1" Minimum="0" Maximum="100" Increment="0.5" Value="3" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="5" Text="{l:T Custom.VerticalShift}" />
+                <NumericUpDown x:Name="CustomVertShiftBox" Grid.Row="5" Grid.Column="1" Minimum="-100" Maximum="100" Increment="0.5" Value="0" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="6" Text="{l:T Custom.FaceDirection}" />
+                <ComboBox x:Name="CustomFaceCombo" Grid.Row="6" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="4" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="{l:T Face.PosX}" /><ComboBoxItem Content="{l:T Face.NegX}" /><ComboBoxItem Content="{l:T Face.PosY}" /><ComboBoxItem Content="{l:T Face.NegY}" /><ComboBoxItem Content="{l:T Face.PosZ}" /><ComboBoxItem Content="{l:T Face.NegZ}" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="7" Text="{l:T Custom.RaiseDepth}" />
+                <NumericUpDown x:Name="CustomRaiseBox" Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="50" Increment="0.5" Value="5" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="8" Text="{l:T Custom.EmbedDepth}" />
+                <NumericUpDown x:Name="CustomEmbedBox" Grid.Row="8" Grid.Column="1" Minimum="0" Maximum="20" Increment="0.1" Value="0.2" FormatString="0.##" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="9" Text="{l:T Custom.PhotoPlacement}" />
+                <ComboBox x:Name="CustomPhotoCombo" Grid.Row="9" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="{l:T Placement.Fit}" /><ComboBoxItem Content="{l:T Placement.Fill}" /><ComboBoxItem Content="{l:T Placement.Stretch}" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="10" Text="{l:T Custom.ScalePercent}" />
+                <NumericUpDown x:Name="CustomScalePctBox" Grid.Row="10" Grid.Column="1" Minimum="5" Maximum="400" Increment="5" Value="100" FormatString="0" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="11" Text="{l:T Custom.OffsetX}" />
+                <NumericUpDown x:Name="CustomOffsetXBox" Grid.Row="11" Grid.Column="1" Minimum="-200" Maximum="200" Increment="0.5" Value="0" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="12" Text="{l:T Custom.OffsetY}" />
+                <NumericUpDown x:Name="CustomOffsetYBox" Grid.Row="12" Grid.Column="1" Minimum="-200" Maximum="200" Increment="0.5" Value="0" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="13" Text="{l:T Custom.Rotation}" />
+                <NumericUpDown x:Name="CustomRotationBox" Grid.Row="13" Grid.Column="1" Minimum="-180" Maximum="180" Increment="5" Value="0" FormatString="0" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="14" Text="{l:T Custom.Inset}" />
+                <NumericUpDown x:Name="CustomInsetBox" Grid.Row="14" Grid.Column="1" Minimum="0" Maximum="50" Increment="0.5" Value="1" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="15" Text="{l:T Wrap.Uv}" />
+                <ComboBox x:Name="WrapUvCombo" Grid.Row="15" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="{l:T Wrap.UvCylindrical}" /><ComboBoxItem Content="{l:T Wrap.UvSpherical}" /><ComboBoxItem Content="{l:T Wrap.UvPlanar}" /><ComboBoxItem Content="{l:T Wrap.UvExisting}" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="16" Text="{l:T Wrap.Depth}" />
+                <NumericUpDown x:Name="WrapDepthBox" Grid.Row="16" Grid.Column="1" Minimum="0" Maximum="20" Increment="0.25" Value="1.5" FormatString="0.##" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="17" Text="{l:T Wrap.Smoothing}" />
+                <NumericUpDown x:Name="WrapSmoothBox" Grid.Row="17" Grid.Column="1" Minimum="0" Maximum="20" Increment="1" Value="0" FormatString="0" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="18" Text="{l:T Wrap.Subdivisions}" />
+                <NumericUpDown x:Name="WrapSubdivBox" Grid.Row="18" Grid.Column="1" Minimum="0" Maximum="4" Increment="1" Value="1" FormatString="0" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="19" Text="{l:T Wrap.Crease}" />
+                <NumericUpDown x:Name="WrapCreaseBox" Grid.Row="19" Grid.Column="1" Minimum="0" Maximum="180" Increment="5" Value="45" FormatString="0" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="20" Text="{l:T Wrap.Wall}" />
+                <NumericUpDown x:Name="WrapWallBox" Grid.Row="20" Grid.Column="1" Minimum="0" Maximum="20" Increment="0.2" Value="1.2" FormatString="0.#" ValueChanged="OnSettingChanged" />
+              </Grid>
+              <CheckBox x:Name="CustomScaleToFitCheck" Content="{l:T Custom.ScaleToFit}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="CustomConeCheck" Content="{l:T Custom.ConeCompensation}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="CustomInvertCheck" Content="{l:T Custom.InvertRelief}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="CustomMirrorCheck" Content="{l:T Custom.Mirror}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="WrapMirrorCheck" Content="{l:T Wrap.MirrorWrap}" IsChecked="True" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="WrapInvertCheck" Content="{l:T Wrap.Invert}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="FacePickCheck" Content="{l:T Custom.PickFace}" IsCheckedChanged="OnFacePickChanged" />
+            </StackPanel>
+          </Expander>
+
+          <!-- Image pipeline (Prompt 6) -->
+          <Expander Header="{l:T Pipeline.Header}" IsExpanded="False">
+            <StackPanel Spacing="4">
+              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
+                <TextBlock Classes="label" Grid.Row="0" Text="{l:T Pipeline.Luminance}" />
+                <ComboBox x:Name="LuminanceCombo" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="{l:T Lum.Perceptual}" /><ComboBoxItem Content="{l:T Lum.Average}" /><ComboBoxItem Content="{l:T Lum.Rec601}" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="1" Text="{l:T Pipeline.Alpha}" />
+                <ComboBox x:Name="AlphaCombo" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnSettingChanged">
+                  <ComboBoxItem Content="{l:T Alpha.BlendWhite}" /><ComboBoxItem Content="{l:T Alpha.TransparentFlat}" /><ComboBoxItem Content="{l:T Alpha.TransparentFull}" />
+                </ComboBox>
+                <TextBlock Classes="label" Grid.Row="2" Text="{l:T Pipeline.Sharpen}" />
+                <NumericUpDown x:Name="SharpenBox" Grid.Row="2" Grid.Column="1" Minimum="0" Maximum="3" Increment="0.25" Value="0" FormatString="0.##" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="3" Text="{l:T Pipeline.Rotation}" />
+                <NumericUpDown x:Name="ImgRotationBox" Grid.Row="3" Grid.Column="1" Minimum="-45" Maximum="45" Increment="1" Value="0" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="4" Text="{l:T Pipeline.Contrast}" />
+                <NumericUpDown x:Name="ContrastBox" Grid.Row="4" Grid.Column="1" Minimum="0.1" Maximum="4" Increment="0.1" Value="1" FormatString="0.0#" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="5" Text="{l:T Pipeline.Brightness}" />
+                <NumericUpDown x:Name="BrightnessBox" Grid.Row="5" Grid.Column="1" Minimum="-0.5" Maximum="0.5" Increment="0.05" Value="0" FormatString="0.##" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="6" Text="{l:T Pipeline.FocalX}" />
+                <NumericUpDown x:Name="FocalXBox" Grid.Row="6" Grid.Column="1" Minimum="0" Maximum="1" Increment="0.05" Value="0.5" FormatString="0.##" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="7" Text="{l:T Pipeline.FocalY}" />
+                <NumericUpDown x:Name="FocalYBox" Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="1" Increment="0.05" Value="0.5" FormatString="0.##" ValueChanged="OnSettingChanged" />
+              </Grid>
+              <CheckBox x:Name="AutoContrastCheck" Content="{l:T Pipeline.AutoContrast}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="DitherCheck" Content="{l:T Pipeline.Dither}" IsCheckedChanged="OnSettingChanged" />
+              <CheckBox x:Name="CropCheck" Content="{l:T Pipeline.Crop}" IsCheckedChanged="OnSettingChanged" />
+            </StackPanel>
+          </Expander>
+
+          <!-- Printability (Prompt 7) -->
+          <Expander Header="{l:T Print.Header}" IsExpanded="False">
+            <StackPanel Spacing="4">
+              <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+                <TextBlock Classes="label" Grid.Row="0" Text="{l:T Print.Nozzle}" />
+                <NumericUpDown x:Name="NozzleBox" Grid.Row="0" Grid.Column="1" Minimum="0.1" Maximum="2" Increment="0.05" Value="0.4" FormatString="0.##" ValueChanged="OnSettingChanged" />
+                <TextBlock Classes="label" Grid.Row="1" Text="{l:T Print.Preset}" />
+                <ComboBox x:Name="PrinterPresetCombo" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="OnPrinterPresetChanged">
+                  <ComboBoxItem Content="{l:T Preset.Nozzle04}" /><ComboBoxItem Content="{l:T Preset.Nozzle025}" /><ComboBoxItem Content="{l:T Preset.Nozzle06}" /><ComboBoxItem Content="{l:T Preset.Nozzle08}" />
+                </ComboBox>
+              </Grid>
+              <WrapPanel>
+                <Button Content="{l:T Print.Validate}" Click="OnValidateClick" />
+                <Button Content="{l:T Print.Fix}" Click="OnFixClick" />
+              </WrapPanel>
+              <TextBlock x:Name="ValidationText" Classes="hint" TextWrapping="Wrap" />
+            </StackPanel>
+          </Expander>
 
           <!-- Light support -->
           <Expander Header="{l:T Light.Header}" IsExpanded="True">
@@ -313,6 +440,12 @@
                          IsAlphaEnabled="False" IsAlphaVisible="False" ColorChanged="OnFilamentColorPicked" />
           </StackPanel>
         </WrapPanel>
+      </Border>
+      <Border DockPanel.Dock="Bottom" Padding="10,4" x:Name="PlacementPanel" IsVisible="False">
+        <StackPanel Spacing="2">
+          <TextBlock Classes="hint" Text="{l:T Placement2D.Hint}" />
+          <c:PlacementControl x:Name="PlacementView" />
+        </StackPanel>
       </Border>
       <Panel>
         <c:PreviewControl x:Name="Preview" />

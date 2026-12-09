@@ -42,6 +42,9 @@ public partial class MainWindow : Window
     private string? _projectPath;
     private bool _dirty;
     private bool _loadingProject;
+    private string _customStlPath = "";
+    private CancellationTokenSource? _exportCts;
+    private bool _syncingPlacement;
 
     public MainWindow() : this(Array.Empty<string>())
     {
@@ -63,6 +66,24 @@ public partial class MainWindow : Window
         LanguageCombo.DisplayMemberBinding = new Avalonia.Data.Binding(nameof(LanguageInfo.NativeName));
         Loc.Current.LanguageChanged += (_, _) => ApplyLanguage();
         ApplyLanguage();
+        if (PlacementView != null)
+            PlacementView.PlacementChanged += (ox, oy, pct, rot) =>
+            {
+                if (_syncingPlacement) return;
+                _syncingPlacement = true;
+                try
+                {
+                    CustomOffsetXBox.Value = (decimal)ox;
+                    CustomOffsetYBox.Value = (decimal)oy;
+                    CustomScalePctBox.Value = (decimal)pct;
+                    CustomRotationBox.Value = (decimal)rot;
+                }
+                finally { _syncingPlacement = false; }
+                MarkDirty();
+                SchedulePreview();
+            };
+        if (Preview != null)
+            Preview.FacePicked += OnPreviewFacePicked;
     }
 
     // ---------------------------------------------------------------- language
@@ -138,6 +159,48 @@ public partial class MainWindow : Window
             LampDiameter = V(LampDiameterBox, 40),
             LampDepth = V(LampDepthBox, 12),
             LampThroughHole = ThroughCheck.IsChecked == true,
+            CustomStlPath = _customStlPath,
+            CustomStlAxis = (CustomStlAxis)Math.Max(0, CustomAxisCombo.SelectedIndex),
+            CustomStlScale = V(CustomScaleBox, 1),
+            CustomStlVerticalPlacement = (CustomStlVerticalPlacement)Math.Max(0, CustomVertCombo.SelectedIndex),
+            CustomStlMarginTop = V(CustomMarginTopBox, 3),
+            CustomStlMarginBottom = V(CustomMarginBottomBox, 3),
+            CustomStlVerticalShift = V(CustomVertShiftBox, 0),
+            CustomStlScaleToFit = CustomScaleToFitCheck.IsChecked == true,
+            CustomStlConeFlareCompensation = CustomConeCheck.IsChecked == true,
+            CustomStlFaceDirection = (FaceDirection)Math.Max(0, CustomFaceCombo.SelectedIndex),
+            CustomStlRaiseDepth = V(CustomRaiseBox, 5),
+            CustomStlEmbedDepth = V(CustomEmbedBox, 0.2),
+            CustomStlReliefInversion = CustomInvertCheck.IsChecked == true ? ReliefInversion.Inverted : ReliefInversion.Normal,
+            CustomStlPhotoPlacement = (PhotoPlacement)Math.Max(0, CustomPhotoCombo.SelectedIndex),
+            CustomStlScalePercent = V(CustomScalePctBox, 100),
+            CustomStlOffsetX = V(CustomOffsetXBox, 0),
+            CustomStlOffsetY = V(CustomOffsetYBox, 0),
+            CustomStlRotation = V(CustomRotationBox, 0),
+            CustomStlMirror = CustomMirrorCheck.IsChecked == true,
+            CustomStlInset = V(CustomInsetBox, 1),
+            CustomStlEmbedInProject = CustomEmbedCheck.IsChecked == true,
+            WrapUv = (WrapUvMapping)Math.Max(0, WrapUvCombo.SelectedIndex),
+            WrapDepth = V(WrapDepthBox, 1.5),
+            WrapSmoothingPasses = (int)V(WrapSmoothBox, 0),
+            WrapSubdivisions = (int)V(WrapSubdivBox, 1),
+            WrapCreaseAngle = V(WrapCreaseBox, 45),
+            WrapMirrorWrap = WrapMirrorCheck.IsChecked == true,
+            WrapInvert = WrapInvertCheck.IsChecked == true,
+            WrapWallThickness = V(WrapWallBox, 1.2),
+            LuminanceMode = (LuminanceMode)Math.Max(0, LuminanceCombo.SelectedIndex),
+            AlphaMode = (AlphaMode)Math.Max(0, AlphaCombo.SelectedIndex),
+            AutoContrast = AutoContrastCheck.IsChecked == true,
+            SharpenAmount = V(SharpenBox, 0),
+            Dither = DitherCheck.IsChecked == true,
+            CropEnabled = CropCheck.IsChecked == true,
+            ImageRotationDegrees = V(ImgRotationBox, 0),
+            Contrast = V(ContrastBox, 1),
+            Brightness = V(BrightnessBox, 0),
+            FocalX = V(FocalXBox, 0.5),
+            FocalY = V(FocalYBox, 0.5),
+            NozzleSize = V(NozzleBox, 0.4),
+            PrinterPreset = PrinterPresets.All.ElementAtOrDefault(Math.Max(0, PrinterPresetCombo.SelectedIndex))?.Name ?? "",
         };
     }
 
@@ -172,8 +235,196 @@ public partial class MainWindow : Window
         LampDiameterBox.Value = (decimal)s.LampDiameter;
         LampDepthBox.Value = (decimal)s.LampDepth;
         ThroughCheck.IsChecked = s.LampThroughHole;
+        _customStlPath = s.CustomStlPath ?? "";
+        CustomStlPathText.Text = string.IsNullOrEmpty(_customStlPath) ? Loc.Get("Custom.NoStl") : _customStlPath;
+        CustomAxisCombo.SelectedIndex = Math.Clamp((int)s.CustomStlAxis, 0, 2);
+        CustomScaleBox.Value = (decimal)s.CustomStlScale;
+        CustomVertCombo.SelectedIndex = Math.Clamp((int)s.CustomStlVerticalPlacement, 0, 2);
+        CustomMarginTopBox.Value = (decimal)s.CustomStlMarginTop;
+        CustomMarginBottomBox.Value = (decimal)s.CustomStlMarginBottom;
+        CustomVertShiftBox.Value = (decimal)s.CustomStlVerticalShift;
+        CustomScaleToFitCheck.IsChecked = s.CustomStlScaleToFit;
+        CustomConeCheck.IsChecked = s.CustomStlConeFlareCompensation;
+        CustomFaceCombo.SelectedIndex = Math.Clamp((int)s.CustomStlFaceDirection, 0, 5);
+        CustomRaiseBox.Value = (decimal)s.CustomStlRaiseDepth;
+        CustomEmbedBox.Value = (decimal)s.CustomStlEmbedDepth;
+        CustomInvertCheck.IsChecked = s.CustomStlReliefInversion == ReliefInversion.Inverted;
+        CustomPhotoCombo.SelectedIndex = Math.Clamp((int)s.CustomStlPhotoPlacement, 0, 2);
+        CustomScalePctBox.Value = (decimal)s.CustomStlScalePercent;
+        CustomOffsetXBox.Value = (decimal)s.CustomStlOffsetX;
+        CustomOffsetYBox.Value = (decimal)s.CustomStlOffsetY;
+        CustomRotationBox.Value = (decimal)s.CustomStlRotation;
+        CustomMirrorCheck.IsChecked = s.CustomStlMirror;
+        CustomInsetBox.Value = (decimal)s.CustomStlInset;
+        CustomEmbedCheck.IsChecked = s.CustomStlEmbedInProject;
+        WrapUvCombo.SelectedIndex = Math.Clamp((int)s.WrapUv, 0, 3);
+        WrapDepthBox.Value = (decimal)s.WrapDepth;
+        WrapSmoothBox.Value = (decimal)s.WrapSmoothingPasses;
+        WrapSubdivBox.Value = (decimal)s.WrapSubdivisions;
+        WrapCreaseBox.Value = (decimal)s.WrapCreaseAngle;
+        WrapMirrorCheck.IsChecked = s.WrapMirrorWrap;
+        WrapInvertCheck.IsChecked = s.WrapInvert;
+        WrapWallBox.Value = (decimal)s.WrapWallThickness;
+        LuminanceCombo.SelectedIndex = Math.Clamp((int)s.LuminanceMode, 0, 2);
+        AlphaCombo.SelectedIndex = Math.Clamp((int)s.AlphaMode, 0, 2);
+        AutoContrastCheck.IsChecked = s.AutoContrast;
+        SharpenBox.Value = (decimal)s.SharpenAmount;
+        DitherCheck.IsChecked = s.Dither;
+        CropCheck.IsChecked = s.CropEnabled;
+        ImgRotationBox.Value = (decimal)s.ImageRotationDegrees;
+        ContrastBox.Value = (decimal)s.Contrast;
+        BrightnessBox.Value = (decimal)s.Brightness;
+        FocalXBox.Value = (decimal)s.FocalX;
+        FocalYBox.Value = (decimal)s.FocalY;
+        NozzleBox.Value = (decimal)s.NozzleSize;
+        int presetIdx = PrinterPresets.IndexOf(s.PrinterPreset ?? "");
+        if (presetIdx >= 0) PrinterPresetCombo.SelectedIndex = presetIdx;
+        SyncPlacementView(s);
         UpdateShapeDependentControls();
+        _ = RefreshCustomReportAsync();
     }
+
+    private void SyncPlacementView(LithophaneSettings s)
+    {
+        if (PlacementView == null) return;
+        _syncingPlacement = true;
+        try
+        {
+            PlacementView.OffsetXMm = s.CustomStlOffsetX;
+            PlacementView.OffsetYMm = s.CustomStlOffsetY;
+            PlacementView.ScalePercent = s.CustomStlScalePercent;
+            PlacementView.RotationDegrees = s.CustomStlRotation;
+            PlacementView.InvalidateVisual();
+        }
+        finally { _syncingPlacement = false; }
+    }
+
+    private async Task RefreshCustomReportAsync()
+    {
+        if (string.IsNullOrEmpty(_customStlPath)) { if (CustomStlReportText != null) CustomStlReportText.Text = ""; return; }
+        string path = _customStlPath;
+        double scale = CustomScaleBox?.Value is { } v ? (double)v : 1;
+        var report = await Task.Run(() => MeshImporter.TryImport(path, scale));
+        if (path != _customStlPath || CustomStlReportText == null) return;
+        string text = report.Describe();
+        if (report.Success && ReadSettings().Shape == ShapeType.CustomStl)
+        {
+            try
+            {
+                var (mesh, _) = MeshImporter.Import(path, scale);
+                var profile = SilhouetteProfile.Extract(mesh, ReadSettings().CustomStlAxis, 1.0);
+                text += "\n" + Loc.Get("Custom.ProfileInfo", profile.HeightMm, profile.Radius.Min(), profile.Radius.Max());
+            }
+            catch (Exception ex) { text += "\n⚠ " + ex.Message; }
+        }
+        CustomStlReportText.Text = text;
+        if (report.Success && PlacementView != null)
+        {
+            var dir = (FaceDirection)Math.Max(0, CustomFaceCombo.SelectedIndex);
+            var axes = FaceAxes.For(dir);
+            double w = dir is FaceDirection.PosZ or FaceDirection.NegZ ? report.SizeMm.X : dir is FaceDirection.PosX or FaceDirection.NegX ? report.SizeMm.Y : report.SizeMm.X;
+            double h = dir is FaceDirection.PosZ or FaceDirection.NegZ ? report.SizeMm.Y : report.SizeMm.Z;
+            PlacementView.FaceWidthMm = Math.Max(1, w);
+            PlacementView.FaceHeightMm = Math.Max(1, h);
+            _ = axes;
+        }
+    }
+
+    private async void OnChooseStlClick(object? sender, RoutedEventArgs e)
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = Loc.Get("Custom.ChooseStl"),
+            AllowMultiple = false,
+            FileTypeFilter = new[]
+            {
+                new FilePickerFileType("STL") { Patterns = new[] { "*.stl" } },
+                FilePickerFileTypes.All,
+            },
+        });
+        if (files.FirstOrDefault()?.TryGetLocalPath() is { } path)
+            await SetCustomStlAsync(path);
+    }
+
+    private async Task SetCustomStlAsync(string path)
+    {
+        _customStlPath = path;
+        CustomStlPathText.Text = path;
+        var report = await Task.Run(() => MeshImporter.TryImport(path, CustomScaleBox.Value is { } v ? (double)v : 1));
+        if (!report.Success)
+        {
+            SetStatus("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
+            CustomStlReportText.Text = Loc.Get("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
+        }
+        else
+        {
+            SetStatus("Status.StlLoaded", Path.GetFileName(path), report.Describe());
+        }
+        MarkDirty();
+        await RefreshCustomReportAsync();
+        SchedulePreview(immediate: true);
+    }
+
+    private void OnFacePickChanged(object? sender, RoutedEventArgs e)
+    {
+        if (Preview == null || FacePickCheck == null) return;
+        Preview.FacePickMode = FacePickCheck.IsChecked == true;
+    }
+
+    private void OnPreviewFacePicked(System.Numerics.Vector3 normal)
+    {
+        var abs = new[] { Math.Abs(normal.X), Math.Abs(normal.Y), Math.Abs(normal.Z) };
+        int axis = Array.IndexOf(abs, abs.Max());
+        var dir = (axis, Math.Sign(axis == 0 ? normal.X : axis == 1 ? normal.Y : normal.Z)) switch
+        {
+            (0, > 0) => FaceDirection.PosX,
+            (0, _) => FaceDirection.NegX,
+            (1, > 0) => FaceDirection.PosY,
+            (1, _) => FaceDirection.NegY,
+            (2, > 0) => FaceDirection.PosZ,
+            _ => FaceDirection.NegZ,
+        };
+        CustomFaceCombo.SelectedIndex = (int)dir;
+        SetStatus("Status.FacePicked", Loc.Get("Face." + dir));
+    }
+
+    private void OnPrinterPresetChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_relocalizing || _loadingProject || PrinterPresetCombo == null) return;
+        int i = PrinterPresetCombo.SelectedIndex;
+        if (i < 0) return;
+        var applied = PrinterPresets.Apply(ReadSettings(), i);
+        NozzleBox.Value = (decimal)applied.NozzleSize;
+        ResolutionBox.Value = (decimal)applied.Resolution;
+        MinThicknessBox.Value = (decimal)applied.MinThickness;
+        MarkDirty();
+        SchedulePreview();
+    }
+
+    private void OnValidateClick(object? sender, RoutedEventArgs e) => RunValidation();
+    private void OnFixClick(object? sender, RoutedEventArgs e)
+    {
+        if (_previewParts?.Lithophane is not { } mesh) { ValidationText.Text = Loc.Get("Info.Empty"); return; }
+        var fixes = MeshValidator.ApplySafeFixes(mesh);
+        ValidationText.Text = fixes.Count == 0 ? Loc.Get("Print.Ok") : string.Join("\n", fixes.Select(f => Loc.Get(f)));
+        SetStatus("Status.FixesApplied", fixes.Count);
+        Preview.SetMesh(LithophaneGenerator.Assemble(_previewParts, ShowLightCheck.IsChecked == true), false);
+        RefreshInfoText();
+    }
+
+    private void RunValidation()
+    {
+        if (_previewParts?.Lithophane is not { } mesh || _previewSettings is not { } settings)
+        { ValidationText.Text = Loc.Get("Info.Empty"); return; }
+        var result = MeshValidator.Validate(mesh, settings);
+        var lines = result.Issues.Select(i => (i.IsWarning ? "⚠ " : "✖ ") + Loc.Get(i.Key, i.Value)).ToList();
+        if (lines.Count == 0) lines.Add(Loc.Get("Print.Ok"));
+        lines.Add(Loc.Get("Print.Summary", mesh.TriangleCount, result.EstimatedFilamentGrams, result.EstimatedMinutes, result.BinaryStlBytes / (1024.0 * 1024.0)));
+        ValidationText.Text = string.Join("\n", lines);
+        SetStatus("Status.Validated", result.Issues.Count);
+    }
+
+    private void OnCancelExportClick(object? sender, RoutedEventArgs e) => _exportCts?.Cancel();
 
     private void OnSettingChanged(object? sender, RoutedEventArgs e)
     {
@@ -254,6 +505,12 @@ public partial class MainWindow : Window
         bool stand = shape != ShapeType.Dome && light == LightSupportType.None;
         StandDepthBox.IsEnabled = StandHeightBox.IsEnabled = stand;
         StandDepthLabel.Opacity = StandHeightLabel.Opacity = stand ? 1 : 0.5;
+
+        bool custom = shape is ShapeType.CustomStl or ShapeType.FaceRelief or ShapeType.WrapDisplacement;
+        if (CustomPanel != null) CustomPanel.IsVisible = custom;
+        if (PlacementPanel != null) PlacementPanel.IsVisible = shape == ShapeType.FaceRelief;
+        if (Preview != null) Preview.FacePickMode = custom && FacePickCheck?.IsChecked == true;
+        if (custom && _previewSettings != null) SyncPlacementView(ReadSettings());
     }
 
     // ---------------------------------------------------------------- images
@@ -289,6 +546,14 @@ public partial class MainWindow : Window
             if (await ConfirmDiscardChangesAsync())
                 await OpenProjectFileAsync(project);
             return;
+        }
+        var stl = paths.FirstOrDefault(p => p.EndsWith(".stl", StringComparison.OrdinalIgnoreCase));
+        if (stl != null)
+        {
+            ShapeCombo.SelectedIndex = (int)ShapeType.CustomStl;
+            await SetCustomStlAsync(stl);
+            paths = paths.Where(p => !string.Equals(p, stl, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (paths.Count == 0) return;
         }
         await AddFilesAsync(paths);
     }
@@ -443,11 +708,19 @@ public partial class MainWindow : Window
     {
         var (min, max) = previewMesh.Bounds();
         var size = max - min;
-        var (imgW, imgH) = HeightMap.ImageSize(image, s);
-        double totalW = imgW + (s.IsClosed ? 0 : 2 * s.Border);
-        double totalH = imgH + 2 * s.Border;
-        double nodes = totalW * s.Resolution * totalH * s.Resolution;
-        double triangles = nodes * 4;
+        double triangles;
+        if (s.IsCustomStlMode)
+        {
+            triangles = previewMesh.TriangleCount;
+        }
+        else
+        {
+            var (imgW, imgH) = HeightMap.ImageSize(image, s);
+            double totalW = imgW + (s.IsClosed ? 0 : 2 * s.Border);
+            double totalH = imgH + 2 * s.Border;
+            double nodes = totalW * s.Resolution * totalH * s.Resolution;
+            triangles = nodes * 4;
+        }
         double mb = (84 + triangles * 50) / (1024.0 * 1024.0);
         return Loc.Get("Info.Model", size.X, size.Y, size.Z) + "\n" +
                Loc.Get("Info.Lithophane", triangles / 1e6, mb);
@@ -591,12 +864,18 @@ public partial class MainWindow : Window
     {
         MeshPart.Support => "Part.Base",
         MeshPart.Stand => "Part.Stand",
+        MeshPart.CustomBody => "Part.CustomBody",
+        MeshPart.CustomRelief => "Part.CustomRelief",
         _ => "Part.Picture",
     });
 
     private async Task ExportAsync(IReadOnlyList<(ImageItem Item, string Path)> jobs, ExportFormat format)
     {
         _busy = true;
+        _exportCts?.Cancel();
+        _exportCts = new CancellationTokenSource();
+        var exportCt = _exportCts.Token;
+        if (CancelExportButton != null) CancelExportButton.IsVisible = true;
         UpdateExportButtons();
         var settings = ReadSettings();
         var layout = (ExportLayout)Math.Max(0, LayoutCombo.SelectedIndex);
@@ -611,12 +890,21 @@ public partial class MainWindow : Window
                 SetStatus("Status.Generating", prefix, item.Name);
                 var image = item.Image;
                 var files = await Task.Run(() =>
-                    LithophaneGenerator.Arrange(LithophaneGenerator.GenerateParts(image, settings), layout));
+                    LithophaneGenerator.Arrange(LithophaneGenerator.GenerateParts(image, settings, ct: exportCt), layout), exportCt);
 
                 string dir = Path.GetDirectoryName(path) ?? "";
                 string stem = Path.GetFileNameWithoutExtension(path);
-                foreach (var (suffix, mesh, loose) in files)
+                foreach (var (suffix, meshIn, loose) in files)
                 {
+                    exportCt.ThrowIfCancellationRequested();
+                    var mesh = meshIn;
+                    if (settings.SimplifyMesh && format == ExportFormat.Stl)
+                    {
+                        // Optional simplification with a max-error bound (Prompt 8); STL only,
+                        // because clustering drops the per-part identity 3MF relies on.
+                        double cell = Math.Max(1e-6, settings.SimplifyMaxErrorMm * 2 / Math.Sqrt(3));
+                        mesh = MeshSimplifier.Cluster(mesh, cell, out _);
+                    }
                     string target = Path.Combine(dir, stem + suffix + Extension(format));
                     SetStatus("Status.Writing", prefix, Path.GetFileName(target), mesh.TriangleCount);
                     await Task.Run(() =>
@@ -636,12 +924,17 @@ public partial class MainWindow : Window
                     string.Join(", ", written.Take(3).Select(Path.GetFileName)) + (written.Count > 3 ? ", …" : ""),
                     sw.Elapsed.TotalSeconds);
         }
+        catch (OperationCanceledException)
+        {
+            SetStatus("Status.ExportFailed", Loc.Get("Dialog.Cancel"));
+        }
         catch (Exception ex)
         {
             SetStatus("Status.ExportFailed", ex.Message);
         }
         finally
         {
+            if (CancelExportButton != null) CancelExportButton.IsVisible = false;
             _busy = false;
             UpdateExportButtons();
             GC.Collect();
@@ -669,8 +962,10 @@ public partial class MainWindow : Window
         Title = Loc.Get("App.Title", name, _dirty ? " *" : "");
     }
 
-    private LithophaneProject BuildProject() => new()
+    private LithophaneProject BuildProject()
     {
+        var proj = new LithophaneProject()
+        {
         Settings = ReadSettings(),
         Layout = (ExportLayout)Math.Max(0, LayoutCombo.SelectedIndex),
         Format = SelectedFormat,
@@ -685,7 +980,20 @@ public partial class MainWindow : Window
         SelectedImage = ImageList.SelectedIndex,
         Images = _images.Select(i => new ProjectImage { SourcePath = i.Path, Data = i.FileData, Rotation = i.Rotation })
             .ToList(),
-    };
+        };
+        // Embed the custom STL optionally so the project round-trips without the source file (Prompt 5).
+        if (proj.Settings.IsCustomStlMode && proj.Settings.CustomStlEmbedInProject
+            && !string.IsNullOrEmpty(proj.Settings.CustomStlPath) && File.Exists(proj.Settings.CustomStlPath))
+        {
+            try
+            {
+                proj.CustomStlData = File.ReadAllBytes(proj.Settings.CustomStlPath);
+                proj.CustomStlName = Path.GetFileName(proj.Settings.CustomStlPath);
+            }
+            catch { /* keep path-only round-trip */ }
+        }
+        return proj;
+    }
 
     private async Task LoadProjectAsync(LithophaneProject project, string? path, bool dirty)
     {
@@ -694,6 +1002,22 @@ public partial class MainWindow : Window
         try
         {
             _images.Clear();
+            // Restore an embedded custom STL (Prompt 5) to a temp file if the original is gone.
+            if (project.CustomStlData is { Length: > 0 } stlData)
+            {
+                try
+                {
+                    string dir = Path.Combine(Path.GetTempPath(), "LithophaneGUI", "custom-stl");
+                    Directory.CreateDirectory(dir);
+                    string name = string.IsNullOrWhiteSpace(project.CustomStlName) ? "custom.stl" : Path.GetFileName(project.CustomStlName);
+                    string restored = Path.Combine(dir, name);
+                    if (!string.Equals(project.Settings.CustomStlPath, restored, StringComparison.OrdinalIgnoreCase)
+                        || !File.Exists(restored))
+                        File.WriteAllBytes(restored, stlData);
+                    project.Settings = project.Settings with { CustomStlPath = restored };
+                }
+                catch { /* fall back to the stored path */ }
+            }
             // The preset first: selecting it overwrites the lamp values, which ApplySettings then restores.
             LampPresetCombo.SelectedIndex = Math.Clamp(project.LampPreset, 0, LampPresets.Length);
             ApplySettings(project.Settings);

@@ -35,6 +35,9 @@ public sealed class LithophaneProject
     public string FilamentColor { get; set; } = "#FFFFFFFF";
     public int SelectedImage { get; set; } = -1;
     public List<ProjectImage> Images { get; set; } = new();
+    /// <summary>Embedded custom STL bytes (Prompt 5), when EmbedInProject was on. Empty = use Settings.CustomStlPath.</summary>
+    public byte[] CustomStlData { get; set; } = Array.Empty<byte>();
+    public string CustomStlName { get; set; } = "";
 
     public void Save(string path)
     {

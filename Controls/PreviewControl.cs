@@ -24,6 +24,11 @@ public sealed class PreviewControl : Control
     private Point _lastPointer;
     private bool _rotating, _panning;
 
+    /// <summary>When true, a left click picks the clicked face instead of rotating (Prompt 5).</summary>
+    public bool FacePickMode { get; set; }
+    /// <summary>Raised with the world-space face normal of the clicked triangle.</summary>
+    public event Action<System.Numerics.Vector3>? FacePicked;
+
     public PreviewControl()
     {
         ClipToBounds = true;
@@ -99,10 +104,70 @@ public sealed class PreviewControl : Control
         context.DrawImage(_bitmap, new Rect(0, 0, w, h));
     }
 
+    /// <summary>Nearest triangle hit along the camera ray through a screen point, or null.</summary>
+    public (int Triangle, System.Numerics.Vector3 Normal)? PickFace(Point screen)
+    {
+        if (_mesh == null || Bounds.Width <= 0 || Bounds.Height <= 0) return null;
+        var camPos = _camera.Position;
+        var forward = System.Numerics.Vector3.Normalize(_camera.Target - camPos);
+        var right = System.Numerics.Vector3.Normalize(System.Numerics.Vector3.Cross(forward, System.Numerics.Vector3.UnitZ));
+        var up = System.Numerics.Vector3.Cross(right, forward);
+        double aspect = Bounds.Width / Bounds.Height;
+        double tan = Math.Tan(_camera.FieldOfView / 2);
+        double nx = (2 * screen.X / Bounds.Width - 1) * aspect * tan;
+        double ny = (1 - 2 * screen.Y / Bounds.Height) * tan;
+        var dir = System.Numerics.Vector3.Normalize(forward + right * (float)nx + up * (float)ny);
+        int best = -1; double bestDist = double.MaxValue;
+        var verts = _mesh.Vertices; var idx = _mesh.Indices;
+        int stride = _mesh.TriangleCount > 400_000 ? 4 : 1;
+        for (int t = 0; t < _mesh.TriangleCount; t += stride)
+        {
+            var a = verts[idx[3 * t]]; var b = verts[idx[3 * t + 1]]; var c = verts[idx[3 * t + 2]];
+            if (RayTri(camPos, dir, a, b, c, out double dist) && dist < bestDist && dist > 0)
+            { bestDist = dist; best = t; }
+        }
+        if (best < 0) return null;
+        var A = verts[idx[3 * best]]; var B = verts[idx[3 * best + 1]]; var C = verts[idx[3 * best + 2]];
+        var n = System.Numerics.Vector3.Cross(B - A, C - A);
+        if (n.LengthSquared() < 1e-18) return null;
+        n = System.Numerics.Vector3.Normalize(n);
+        if (System.Numerics.Vector3.Dot(n, dir) > 0) n = -n; // face toward viewer
+        return (best, n);
+    }
+
+    private static bool RayTri(System.Numerics.Vector3 o, System.Numerics.Vector3 d,
+        System.Numerics.Vector3 a, System.Numerics.Vector3 b, System.Numerics.Vector3 c, out double dist)
+    {
+        dist = 0;
+        var e1 = b - a; var e2 = c - a;
+        var p = System.Numerics.Vector3.Cross(d, e2);
+        double det = System.Numerics.Vector3.Dot(e1, p);
+        if (Math.Abs(det) < 1e-12) return false;
+        double inv = 1.0 / det;
+        var tv = o - a;
+        double u = System.Numerics.Vector3.Dot(tv, p) * inv;
+        if (u < 0 || u > 1) return false;
+        var q = System.Numerics.Vector3.Cross(tv, e1);
+        double v = System.Numerics.Vector3.Dot(d, q) * inv;
+        if (v < 0 || u + v > 1) return false;
+        dist = System.Numerics.Vector3.Dot(e2, q) * inv;
+        return dist >= 0;
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
         var props = e.GetCurrentPoint(this).Properties;
+        if (FacePickMode && props.IsLeftButtonPressed)
+        {
+            var hit = PickFace(e.GetPosition(this));
+            if (hit != null)
+            {
+                FacePicked?.Invoke(hit.Value.Normal);
+                e.Handled = true;
+                return;
+            }
+        }
         _rotating = props.IsLeftButtonPressed;
         _panning = props.IsRightButtonPressed || props.IsMiddleButtonPressed;
         _lastPointer = e.GetPosition(this);
