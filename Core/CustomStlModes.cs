@@ -155,6 +155,12 @@ public static class CustomStlModes
 
         var combined = body.Clone();
         combined.SetInitialPart(MeshPart.CustomBody);
+        // Imported body vertices carry Thickness=0, which blows out the backlit preview.
+        // Give the body a solid wall thickness for shading; the relief shell keeps its
+        // per-point embed+raise thickness from AddSlab.
+        double bodyT = Math.Max(0.4, s.Thickness);
+        for (int i = 0; i < Math.Min(body.Vertices.Count, combined.Thickness.Count); i++)
+            combined.Thickness[i] = (float)bodyT;
         combined.Append(reliefMesh, MeshPart.CustomRelief);
         return (combined, report);
     }
@@ -254,20 +260,20 @@ public static class CustomStlModes
     // ------------------------------------------------------------------ Prompt 3
 
     public static (Mesh Mesh, ImportReport Report, List<Note> Notes) GenerateWrap(
-        GrayImage img, LithophaneSettings s, CancellationToken ct = default)
+        GrayImage img, LithophaneSettings s, CancellationToken ct = default, int triangleBudget = 300_000)
     {
         var (mesh, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
         if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
         var notes = new List<Note>();
 
         double avgEdge = AverageEdgeLength(mesh);
-        if (avgEdge > 2 && s.WrapSubdivisions == 0)
+        if (avgEdge > 2)
             notes.Add(new Note(NoteKeys.WrapCoarseMesh, avgEdge));
 
         if (s.WrapUv == WrapUvMapping.ExistingOrPlanar)
             notes.Add(new Note(NoteKeys.WrapNoUv, 0));
         var uvOf = MakeUvFunction(mesh, s, notes);
-        mesh = SubdivideAdaptive(mesh, img, s, uvOf, ct);
+        mesh = SubdivideAdaptive(mesh, img, s, uvOf, ct, triangleBudget);
 
         // Solidify if open (fill holes; if still open, add an inner shell).
         if (!MeshAnalysis.Analyse(mesh).Watertight)
@@ -281,6 +287,10 @@ public static class CustomStlModes
         var sharp = SharpVertices(mesh, s.WrapCreaseAngle);
         double gamma = Math.Clamp(s.Gamma, 0.1, 10);
         double sign = s.WrapInvert ? -1 : 1;
+        double tMax = Math.Max(0.1, s.Thickness);
+        double tMin = Math.Clamp(s.MinThickness, 0.05, tMax);
+        while (mesh.Thickness.Count < mesh.Vertices.Count) mesh.Thickness.Add(0);
+        while (mesh.Illumination.Count < mesh.Vertices.Count) mesh.Illumination.Add(1);
 
         for (int i = 0; i < mesh.Vertices.Count; i++)
         {
@@ -299,6 +309,11 @@ public static class CustomStlModes
             }
             double disp = sign * s.WrapDepth * (lum - 0.5);
             mesh.Vertices[i] += normals[i] * (float)disp;
+            // Per-vertex thickness for the backlit preview: dark = thick, bright = thin
+            // (same convention as HeightMap), inverted when the displacement is inverted.
+            // Leaving this at 0 made the backlit view blow out to pure white.
+            double tonal = s.WrapInvert ? lum : 1 - lum;
+            mesh.Thickness[i] = (float)(tMin + Math.Clamp(tonal, 0, 1) * (tMax - tMin));
         }
 
         // Optional Laplacian smoothing, skipping sharp (crease) vertices.
@@ -373,45 +388,138 @@ public static class CustomStlModes
     }
 
     private static Mesh SubdivideAdaptive(Mesh mesh, GrayImage img, LithophaneSettings s,
-        Func<Vector3, (double, double)> uvOf, CancellationToken ct)
+        Func<Vector3, (double, double)> uvOf, CancellationToken ct, int triangleBudget = 300_000)
     {
-        int levels = Math.Clamp(s.WrapSubdivisions, 0, 4);
-        var current = mesh;
-        for (int level = 0; level < levels; level++)
+        // Conforming red-green subdivision.
+        //
+        // The previous version split individual triangles into 4 without touching their
+        // neighbours, creating T-junction cracks (boundary/non-manifold edges, torn
+        // rendering) — and a gradient-only split criterion that fired almost everywhere
+        // on smooth photos. Here:
+        //  * Marked triangles are red-split (into 4, shared welded midpoints).
+        //  * A closure pass fan-splits any neighbour that inherited a hanging midpoint,
+        //    so the mesh stays watertight/conforming by construction.
+        //  * A triangle is marked when it covers many photo pixels (>24 px in UV) or
+        //    when linearly interpolating the photo across it is inaccurate
+        //    (centroid luminance vs. vertex average differs by >0.03). Smooth gradients
+        //    therefore stop early; coarse meshes (e.g. a 276-triangle bracket) keep
+        //    refining well past WrapSubdivisions (the minimum pass count) until the
+        //    photo is resolved or the triangle budget is reached.
+        int minPasses = Math.Clamp(s.WrapSubdivisions, 0, 4);
+        if (minPasses == 0) return mesh;
+        int maxPasses = Math.Max(minPasses, 6);
+
+        var verts = new List<Vector3>(mesh.Vertices);
+        var thick = new List<float>(mesh.Thickness);
+        while (thick.Count < verts.Count) thick.Add(0);
+        var illum = new List<float>(mesh.Illumination);
+        while (illum.Count < verts.Count) illum.Add(1);
+        var tris = new List<(int A, int B, int C)>(mesh.TriangleCount);
+        for (int t = 0; t < mesh.TriangleCount; t++)
+            tris.Add((mesh.Indices[3 * t], mesh.Indices[3 * t + 1], mesh.Indices[3 * t + 2]));
+
+        var midCache = new Dictionary<(int, int), int>();
+        int Mid(int x, int y)
+        {
+            var key = x < y ? (x, y) : (y, x);
+            if (midCache.TryGetValue(key, out int id)) return id;
+            id = verts.Count;
+            midCache[key] = id;
+            verts.Add((verts[key.Item1] + verts[key.Item2]) * 0.5f);
+            thick.Add(0); illum.Add(1);
+            return id;
+        }
+        int? MidOrNull(int x, int y)
+        {
+            var key = x < y ? (x, y) : (y, x);
+            return midCache.TryGetValue(key, out int id) ? id : null;
+        }
+
+        double LumAt(Vector3 p)
+        {
+            var (pu, pv) = uvOf(p);
+            double px = pu * img.Width, py = pv * img.Height;
+            return s.WrapMirrorWrap && s.WrapUv is WrapUvMapping.Cylindrical or WrapUvMapping.Spherical
+                ? img.SampleMirror(px, py) : img.Sample(px, py);
+        }
+
+        bool NeedsSplit((int A, int B, int C) tri)
+        {
+            var pa = verts[tri.A]; var pb = verts[tri.B]; var pc = verts[tri.C];
+            var (ua, va) = uvOf(pa); var (ub, vb) = uvOf(pb); var (uc, vc) = uvOf(pc);
+            double EdgePx(double du, double dv)
+            {
+                if (s.WrapUv is WrapUvMapping.Cylindrical or WrapUvMapping.Spherical)
+                    du = Math.Min(du, 1 - du); // seam wrap distance, not a huge edge
+                return Math.Max(du * img.Width, dv * img.Height);
+            }
+            double maxEdge = Math.Max(
+                EdgePx(Math.Abs(ua - ub), Math.Abs(va - vb)),
+                Math.Max(EdgePx(Math.Abs(ub - uc), Math.Abs(vb - vc)),
+                         EdgePx(Math.Abs(uc - ua), Math.Abs(vc - va))));
+            if (maxEdge > 24) return true;
+            var centroid = (pa + pb + pc) / 3f;
+            double err = Math.Abs(LumAt(centroid) - (LumAt(pa) + LumAt(pb) + LumAt(pc)) / 3.0);
+            return err > 0.03;
+        }
+
+        for (int pass = 0; pass < maxPasses; pass++)
         {
             ct.ThrowIfCancellationRequested();
-            var next = new Mesh();
-            next.Vertices.AddRange(current.Vertices);
-            while (next.Thickness.Count < next.Vertices.Count) next.Thickness.Add(0);
-            while (next.Illumination.Count < next.Vertices.Count) next.Illumination.Add(1);
-            var midCache = new Dictionary<(int, int), int>();
-            int Mid(int a, int b)
+            var marked = new bool[tris.Count];
+            int markedCount = 0;
+            for (int i = 0; i < tris.Count; i++)
+                if (NeedsSplit(tris[i])) { marked[i] = true; markedCount++; }
+            if (markedCount == 0) break;
+            long projected = (long)tris.Count + 3L * markedCount;
+            if (pass >= minPasses && projected > triangleBudget) break;
+            if (tris.Count > 2_000_000) break;
+
+            var split = new List<(int A, int B, int C)>(tris.Count + 3 * markedCount);
+            for (int i = 0; i < tris.Count; i++)
             {
-                var key = a < b ? (a, b) : (b, a);
-                if (midCache.TryGetValue(key, out int id)) return id;
-                var p = current.Vertices[key.Item1]*0.5f + current.Vertices[key.Item2]*0.5f;
-                id = next.Vertices.Count;
-                midCache[key] = id;
-                next.Vertices.Add(p); next.Thickness.Add(0); next.Illumination.Add(1);
-                return id;
+                var (a, b, c) = tris[i];
+                if (!marked[i]) { split.Add((a, b, c)); continue; }
+                int mab = Mid(a, b), mbc = Mid(b, c), mca = Mid(c, a);
+                split.Add((a, mab, mca));
+                split.Add((mab, b, mbc));
+                split.Add((mca, mbc, c));
+                split.Add((mab, mbc, mca));
             }
-            void Tri(int a, int b, int c) { next.Indices.Add(a); next.Indices.Add(b); next.Indices.Add(c); }
-            for (int t = 0; t < current.TriangleCount; t++)
+
+            // Closure: fan-split every triangle that inherited a hanging midpoint.
+            // The fan must start at a MIDPOINT, not at a corner: fanning from corner a
+            // would emit triangle (a, b, c) whose full edge a-b recreates the T-junction
+            // against the neighbour's (a, mab, b). Fanning from the first midpoint uses
+            // only half-edges on the boundary plus interior diagonals, so one pass over
+            // the split list restores conformity everywhere.
+            var closed = new List<(int A, int B, int C)>(split.Count);
+            foreach (var (a, b, c) in split)
             {
-                int a = current.Indices[3 * t], b = current.Indices[3 * t + 1], c = current.Indices[3 * t + 2];
-                var centroid = (current.Vertices[a] + current.Vertices[b] + current.Vertices[c]) / 3;
-                var (pu, pv) = uvOf(centroid);
-                double px = pu * img.Width, py = pv * img.Height;
-                double gx = img.Sample(px + 1.5, py) - img.Sample(px - 1.5, py);
-                double gy = img.Sample(px, py + 1.5) - img.Sample(px, py - 1.5);
-                double grad = Math.Sqrt(gx * gx + gy * gy);
-                if (grad < 0.06) { Tri(a, b, c); continue; }
-                int ab = Mid(a, b), bc = Mid(b, c), ca = Mid(c, a);
-                Tri(a, ab, ca); Tri(ab, b, bc); Tri(ca, bc, c); Tri(ab, bc, ca);
+                var poly = new List<int>(6) { a };
+                var isMid = new List<bool>(6) { false };
+                if (MidOrNull(a, b) is { } mab) { poly.Add(mab); isMid.Add(true); }
+                poly.Add(b); isMid.Add(false);
+                if (MidOrNull(b, c) is { } mbc) { poly.Add(mbc); isMid.Add(true); }
+                poly.Add(c); isMid.Add(false);
+                if (MidOrNull(c, a) is { } mca) { poly.Add(mca); isMid.Add(true); }
+                if (poly.Count == 3) { closed.Add((a, b, c)); continue; }
+                int startIdx = isMid.IndexOf(true);
+                for (int k = 1; k < poly.Count - 1; k++)
+                    closed.Add((poly[startIdx], poly[(startIdx + k) % poly.Count], poly[(startIdx + k + 1) % poly.Count]));
             }
-            current = next;
+            tris = closed;
         }
-        return current;
+
+        var result = new Mesh();
+        result.Vertices.AddRange(verts);
+        result.Thickness.AddRange(thick);
+        result.Illumination.AddRange(illum);
+        foreach (var (a, b, c) in tris)
+        {
+            result.Indices.Add(a); result.Indices.Add(b); result.Indices.Add(c);
+        }
+        return result;
     }
 
     private static HashSet<int> SharpVertices(Mesh mesh, double creaseDeg)
@@ -459,14 +567,18 @@ public static class CustomStlModes
     private static void Solidify(Mesh mesh, double wallMm)
     {
         var normals = MeshAnalysis.VertexNormals(mesh);
-        int offset = mesh.Vertices.Count;
-        for (int i = 0; i < mesh.Vertices.Count; i++)
+        // Capture counts BEFORE mutating the lists: bounding the loops by the live
+        // Vertices.Count / TriangleCount would never terminate (both grow per iteration).
+        int vertexCount = mesh.Vertices.Count;
+        int triCount = mesh.TriangleCount;
+        int offset = vertexCount;
+        for (int i = 0; i < vertexCount; i++)
         {
             mesh.Vertices.Add(mesh.Vertices[i] - normals[i] * (float)wallMm);
             mesh.Thickness.Add(0); mesh.Illumination.Add(1);
         }
         // Inner shell, reversed winding.
-        for (int t = 0; t < mesh.TriangleCount; t++)
+        for (int t = 0; t < triCount; t++)
         {
             int a = mesh.Indices[3 * t] + offset, b = mesh.Indices[3 * t + 1] + offset, c = mesh.Indices[3 * t + 2] + offset;
             mesh.Indices.Add(a); mesh.Indices.Add(c); mesh.Indices.Add(b);
@@ -474,7 +586,7 @@ public static class CustomStlModes
         // Stitch boundary edges.
         var edgeCount = new Dictionary<(int, int), int>();
         void Count(int a, int b) { var k = a < b ? (a, b) : (b, a); edgeCount[k] = edgeCount.GetValueOrDefault(k) + 1; }
-        int outerTris = mesh.TriangleCount / 2;
+        int outerTris = triCount;
         for (int t = 0; t < outerTris; t++)
         {
             int a = mesh.Indices[3 * t], b = mesh.Indices[3 * t + 1], c = mesh.Indices[3 * t + 2];

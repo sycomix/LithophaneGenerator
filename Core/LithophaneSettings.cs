@@ -252,7 +252,7 @@ public sealed record LithophaneSettings
     public WrapUvMapping WrapUv { get; init; } = WrapUvMapping.Cylindrical;
     public double WrapDepth { get; init; } = 1.5;
     public int WrapSmoothingPasses { get; init; }
-    public int WrapSubdivisions { get; init; } = 1;
+    public int WrapSubdivisions { get; init; } = 2;
     public double WrapCreaseAngle { get; init; } = 45;
     public bool WrapMirrorWrap { get; init; } = true;
     public bool WrapInvert { get; init; }

@@ -386,7 +386,7 @@
   "Preset.Nozzle025": "0.25 mm nozzle (fine)",
   "Preset.Nozzle06": "0.6 mm nozzle (fast)",
   "Preset.Nozzle08": "0.8 mm nozzle (vases)",
-  "Note.WrapCoarseMesh": "Source mesh is coarse (avg edge {0:0.#} mm) — enable adaptive subdivisions for photo detail",
+  "Note.WrapCoarseMesh": "Source mesh is coarse (avg edge {0:0.#} mm) — wrap mode subdivides it adaptively; raise Subdivisions for finer detail",
   "Note.WrapNoUv": "STL carries no UVs; planar mapping used",
   "Note.CustomStlNotWatertight": "Custom STL is not watertight ({0:N0} boundary edges)",
   "Status.StlLoaded": "Loaded {0}: {1}",

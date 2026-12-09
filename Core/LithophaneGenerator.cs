@@ -64,7 +64,8 @@ public static class LithophaneGenerator
         }
         if (s.Shape == ShapeType.WrapDisplacement)
         {
-            var (wrapMesh, _, notes3) = CustomStlModes.GenerateWrap(processed, s, ct);
+            int wrapBudget = maxNodes >= int.MaxValue / 2 ? 600_000 : Math.Clamp(maxNodes, 20_000, 250_000);
+            var (wrapMesh, _, notes3) = CustomStlModes.GenerateWrap(processed, s, ct, wrapBudget);
             progress?.Report(1);
             return new ModelParts(wrapMesh, null, null, notes3);
         }

@@ -288,6 +288,88 @@ public class CustomStlModesTests : IDisposable
         Assert.Equal(mirrored, inside, precision: 3);
     }
 
+    // ------------------------------------------- wrap regression (real soporte-style mesh)
+
+    /// <summary>Open tube: side surface only — not watertight, must be solidified.</summary>
+    internal static Mesh OpenTube(int seg = 24, int rings = 6, double r = 20, double height = 40)
+    {
+        var m = new Mesh();
+        var grid = new Vector3[rings + 1][];
+        for (int j = 0; j <= rings; j++)
+        {
+            grid[j] = new Vector3[seg];
+            for (int i = 0; i < seg; i++)
+            {
+                double a = 2 * Math.PI * i / seg;
+                grid[j][i] = new Vector3((float)(r * Math.Cos(a)), (float)(r * Math.Sin(a)), (float)(height * j / rings));
+            }
+        }
+        for (int j = 0; j < rings; j++)
+            for (int i = 0; i < seg; i++)
+            {
+                int n = (i + 1) % seg;
+                void T(Vector3 a, Vector3 b, Vector3 c)
+                {
+                    int ia = Idx(m, a), ib = Idx(m, b), ic = Idx(m, c);
+                    m.Indices.Add(ia); m.Indices.Add(ib); m.Indices.Add(ic);
+                }
+                T(grid[j][i], grid[j][n], grid[j + 1][n]);
+                T(grid[j][i], grid[j + 1][n], grid[j + 1][i]);
+            }
+        return Finish(m);
+    }
+
+    [Fact]
+    public void Wrap_OpenMesh_SolidifiesWatertight_ThicknessSet()
+    {
+        // Regression: Solidify looped over the live Vertices.Count/TriangleCount while
+        // appending — never terminating. An open tube must come out solid and finite.
+        string path = WriteStl(OpenTube(), "opentube.stl");
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.WrapDisplacement, CustomStlPath = path,
+            WrapUv = WrapUvMapping.Cylindrical, WrapDepth = 2, WrapSubdivisions = 1,
+        };
+        var (mesh, _, _) = CustomStlModes.GenerateWrap(GradientX(64, 64), s);
+        Assert.True(MeshAnalysis.Analyse(mesh).Watertight);
+        Assert.All(mesh.Thickness, t => Assert.True(t > 0.1f, "backlit thickness must be set"));
+        Assert.True(mesh.Vertices.All(v => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z)));
+    }
+
+    [Fact]
+    public void Wrap_CoarseMesh_SubdividesBeyondMinimumPasses()
+    {
+        // Regression (276-triangle soporte): 8 segments x 1 ring, subdivisions=1 selected.
+        // Extra target-driven passes must refine far beyond one level so mid-height
+        // vertices exist and the gradient is resolved there, not smeared.
+        string path = WriteStl(CylinderSolid(20, 40, seg: 8, rings: 1), "coarse.stl");
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.WrapDisplacement, CustomStlPath = path,
+            WrapUv = WrapUvMapping.Cylindrical, WrapDepth = 4, WrapSubdivisions = 1,
+        };
+        var (mesh, _, _) = CustomStlModes.GenerateWrap(GradientX(96, 48), s, triangleBudget: 100_000);
+        // 32 -> ~1.8k triangles for this small synthetic image (stops when UV coverage
+        // and interpolation error are acceptable); a real 2000px photo refines far more.
+        Assert.True(mesh.TriangleCount > 500, $"expected heavy subdivision, got {mesh.TriangleCount}");
+        Assert.True(MeshAnalysis.Analyse(mesh).Watertight, "subdivision must stay conforming/watertight");
+        // Mid-height vertices must exist and show luminance-driven radius variation.
+        double RadiusAt(double puTarget)
+        {
+            double best = 0;
+            foreach (var v in mesh.Vertices)
+            {
+                if (Math.Abs(v.Z - 20) > 3) continue;
+                double pu = Math.Atan2(v.Y, v.X) / (2 * Math.PI) + 0.5;
+                if (Math.Abs(pu - puTarget) < 0.08)
+                    best = Math.Max(best, Math.Sqrt(v.X * v.X + v.Y * v.Y));
+            }
+            return best;
+        }
+        Assert.True(RadiusAt(0.95) > RadiusAt(0.05) + 1,
+            $"mid-height bright {RadiusAt(0.95)} vs dark {RadiusAt(0.05)}");
+    }
+
     // ------------------------------------------------------------ Prompt 4
 
     [Fact]

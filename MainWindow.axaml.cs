@@ -535,7 +535,8 @@ public partial class MainWindow : Window
         MinDepthLabel.Opacity = MinDepthBox.IsEnabled ? 1 : 0.5;
         LedWidthBox.IsEnabled = !closed;
         LedWidthLabel.Opacity = closed ? 0.5 : 1;
-        LayoutLabel.IsVisible = LayoutCombo.IsVisible = light != LightSupportType.None;
+        LayoutLabel.IsVisible = LayoutCombo.IsVisible = light != LightSupportType.None
+            && shape is not (ShapeType.CustomStl or ShapeType.FaceRelief or ShapeType.WrapDisplacement);
 
         bool stand = shape != ShapeType.Dome && light == LightSupportType.None;
         StandDepthBox.IsEnabled = StandHeightBox.IsEnabled = stand;

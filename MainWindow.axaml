@@ -234,7 +234,7 @@
                 <TextBlock Classes="label" Grid.Row="17" Text="{l:T Wrap.Smoothing}" />
                 <NumericUpDown x:Name="WrapSmoothBox" Grid.Row="17" Grid.Column="1" Minimum="0" Maximum="20" Increment="1" Value="0" FormatString="0" ValueChanged="OnSettingChanged" />
                 <TextBlock Classes="label" Grid.Row="18" Text="{l:T Wrap.Subdivisions}" />
-                <NumericUpDown x:Name="WrapSubdivBox" Grid.Row="18" Grid.Column="1" Minimum="0" Maximum="4" Increment="1" Value="1" FormatString="0" ValueChanged="OnSettingChanged" />
+                <NumericUpDown x:Name="WrapSubdivBox" Grid.Row="18" Grid.Column="1" Minimum="0" Maximum="4" Increment="1" Value="2" FormatString="0" ValueChanged="OnSettingChanged" />
                 <TextBlock Classes="label" Grid.Row="19" Text="{l:T Wrap.Crease}" />
                 <NumericUpDown x:Name="WrapCreaseBox" Grid.Row="19" Grid.Column="1" Minimum="0" Maximum="180" Increment="5" Value="45" FormatString="0" ValueChanged="OnSettingChanged" />
                 <TextBlock Classes="label" Grid.Row="20" Text="{l:T Wrap.Wall}" />
