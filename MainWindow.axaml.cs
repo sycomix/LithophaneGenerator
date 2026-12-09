@@ -301,68 +301,103 @@ public partial class MainWindow : Window
 
     private async Task RefreshCustomReportAsync()
     {
-        if (string.IsNullOrEmpty(_customStlPath)) { if (CustomStlReportText != null) CustomStlReportText.Text = ""; return; }
-        string path = _customStlPath;
-        double scale = CustomScaleBox?.Value is { } v ? (double)v : 1;
-        var report = await Task.Run(() => MeshImporter.TryImport(path, scale));
-        if (path != _customStlPath || CustomStlReportText == null) return;
-        string text = report.Describe();
-        if (report.Success && ReadSettings().Shape == ShapeType.CustomStl)
+        try
         {
-            try
+            if (string.IsNullOrEmpty(_customStlPath)) { if (CustomStlReportText != null) CustomStlReportText.Text = ""; return; }
+            string path = _customStlPath;
+            // Capture UI values on the UI thread before any Task.Run (Avalonia controls
+            // throw when touched from a background thread).
+            double scale = CustomScaleBox?.Value is { } v ? (double)v : 1;
+            var settingsNow = ReadSettings();
+            var report = await Task.Run(() => MeshImporter.TryImport(path, scale));
+            if (path != _customStlPath || CustomStlReportText == null) return;
+            string text = report.Describe();
+            if (report.Success && settingsNow.Shape == ShapeType.CustomStl)
             {
-                var (mesh, _) = MeshImporter.Import(path, scale);
-                var profile = SilhouetteProfile.Extract(mesh, ReadSettings().CustomStlAxis, 1.0);
-                text += "\n" + Loc.Get("Custom.ProfileInfo", profile.HeightMm, profile.Radius.Min(), profile.Radius.Max());
+                try
+                {
+                    var axis = settingsNow.CustomStlAxis;
+                    // Heavy import/profile work off the UI thread.
+                    string? profileLine = await Task.Run(() =>
+                    {
+                        var (mesh, _) = MeshImporter.Import(path, scale);
+                        var profile = SilhouetteProfile.Extract(mesh, axis, 1.0);
+                        return Loc.Get("Custom.ProfileInfo", profile.HeightMm, profile.Radius.Min(), profile.Radius.Max());
+                    });
+                    if (profileLine != null) text += "\n" + profileLine;
+                }
+                catch (Exception ex) { text += "\n⚠ " + ex.Message; }
             }
-            catch (Exception ex) { text += "\n⚠ " + ex.Message; }
+            if (path != _customStlPath) return;
+            CustomStlReportText.Text = text;
+            if (report.Success && PlacementView != null)
+            {
+                var dir = (FaceDirection)Math.Max(0, CustomFaceCombo.SelectedIndex);
+                double w = dir is FaceDirection.PosZ or FaceDirection.NegZ ? report.SizeMm.X : dir is FaceDirection.PosX or FaceDirection.NegX ? report.SizeMm.Y : report.SizeMm.X;
+                double h = dir is FaceDirection.PosZ or FaceDirection.NegZ ? report.SizeMm.Y : report.SizeMm.Z;
+                PlacementView.FaceWidthMm = Math.Max(1, w);
+                PlacementView.FaceHeightMm = Math.Max(1, h);
+            }
         }
-        CustomStlReportText.Text = text;
-        if (report.Success && PlacementView != null)
+        catch (Exception ex)
         {
-            var dir = (FaceDirection)Math.Max(0, CustomFaceCombo.SelectedIndex);
-            var axes = FaceAxes.For(dir);
-            double w = dir is FaceDirection.PosZ or FaceDirection.NegZ ? report.SizeMm.X : dir is FaceDirection.PosX or FaceDirection.NegX ? report.SizeMm.Y : report.SizeMm.X;
-            double h = dir is FaceDirection.PosZ or FaceDirection.NegZ ? report.SizeMm.Y : report.SizeMm.Z;
-            PlacementView.FaceWidthMm = Math.Max(1, w);
-            PlacementView.FaceHeightMm = Math.Max(1, h);
-            _ = axes;
+            // Never let report refreshing crash the app (it is fire-and-forget from ApplySettings).
+            try { CustomStlReportText.Text = ex.Message; } catch { /* control not ready */ }
         }
     }
 
     private async void OnChooseStlClick(object? sender, RoutedEventArgs e)
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        try
         {
-            Title = Loc.Get("Custom.ChooseStl"),
-            AllowMultiple = false,
-            FileTypeFilter = new[]
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                new FilePickerFileType("STL") { Patterns = new[] { "*.stl" } },
-                FilePickerFileTypes.All,
-            },
-        });
-        if (files.FirstOrDefault()?.TryGetLocalPath() is { } path)
-            await SetCustomStlAsync(path);
+                Title = Loc.Get("Custom.ChooseStl"),
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType("STL") { Patterns = new[] { "*.stl" } },
+                    FilePickerFileTypes.All,
+                },
+            });
+            if (files.FirstOrDefault()?.TryGetLocalPath() is { } path)
+                await SetCustomStlAsync(path);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Status.StlFailed", "?", ex.Message);
+        }
     }
 
     private async Task SetCustomStlAsync(string path)
     {
-        _customStlPath = path;
-        CustomStlPathText.Text = path;
-        var report = await Task.Run(() => MeshImporter.TryImport(path, CustomScaleBox.Value is { } v ? (double)v : 1));
-        if (!report.Success)
+        try
         {
-            SetStatus("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
-            CustomStlReportText.Text = Loc.Get("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
+            _customStlPath = path;
+            CustomStlPathText.Text = path;
+            // Capture the scale on the UI thread FIRST: reading CustomScaleBox.Value inside
+            // the Task.Run delegate touches an Avalonia control on a background thread and
+            // throws, escaping TryImport's catch and crashing via this async-void caller.
+            double scale = CustomScaleBox.Value is { } v ? (double)v : 1;
+            var report = await Task.Run(() => MeshImporter.TryImport(path, scale));
+            if (!report.Success)
+            {
+                SetStatus("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
+                CustomStlReportText.Text = Loc.Get("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
+            }
+            else
+            {
+                SetStatus("Status.StlLoaded", Path.GetFileName(path), report.Describe());
+            }
+            MarkDirty();
+            await RefreshCustomReportAsync();
+            SchedulePreview(immediate: true);
         }
-        else
+        catch (Exception ex)
         {
-            SetStatus("Status.StlLoaded", Path.GetFileName(path), report.Describe());
+            // Choosing an STL must never crash the app: surface the reason instead.
+            try { SetStatus("Status.StlFailed", Path.GetFileName(path), ex.Message); } catch { /* window going away */ }
         }
-        MarkDirty();
-        await RefreshCustomReportAsync();
-        SchedulePreview(immediate: true);
     }
 
     private void OnFacePickChanged(object? sender, RoutedEventArgs e)
