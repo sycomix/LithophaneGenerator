@@ -64,7 +64,9 @@ public static class LithophaneGenerator
         }
         if (s.Shape == ShapeType.WrapDisplacement)
         {
-            int wrapBudget = maxNodes >= int.MaxValue / 2 ? 600_000 : Math.Clamp(maxNodes, 20_000, 250_000);
+            // Built-in slab previews render ~4 triangles per heightmap node, so give wrap
+            // a comparable triangle budget or its preview looks far coarser than built-ins.
+            int wrapBudget = maxNodes >= int.MaxValue / 2 ? 1_500_000 : Math.Clamp(8 * maxNodes, 200_000, 1_200_000);
             var (wrapMesh, _, notes3) = CustomStlModes.GenerateWrap(processed, s, ct, wrapBudget);
             progress?.Report(1);
             return new ModelParts(wrapMesh, null, null, notes3);

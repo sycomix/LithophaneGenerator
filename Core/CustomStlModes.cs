@@ -152,6 +152,23 @@ public static class CustomStlModes
             (i, j) => (basePos[j * nu + i], axes.Normal),
             (i, j) => (float)(embed + relief[j * nu + i]));
         if (reliefMesh.SignedVolume() < 0) reliefMesh.FlipWinding();
+        // Preview thickness (metadata only; exported geometry is unchanged): map relief
+        // height to backlit thickness the same way built-in shapes map luminance —
+        // raised/bright = thin = glows, recessed/dark = thick. AddSlab stored the
+        // physical embed+raise here, which would invert the photo in backlit view
+        // and make it look muddy compared with the built-in shapes.
+        {
+            double tMaxP = Math.Max(0.1, s.Thickness);
+            double tMinP = Math.Clamp(s.MinThickness, 0.05, tMaxP);
+            int gridCount = nu * nv;
+            for (int k = 0; k < gridCount && k < relief.Length; k++)
+            {
+                double relief01 = depth > 1e-9 ? Math.Clamp(relief[k] / depth, 0, 1) : 0;
+                float pt = (float)(tMinP + (1 - relief01) * (tMaxP - tMinP));
+                if (k < reliefMesh.Thickness.Count) reliefMesh.Thickness[k] = pt;
+                if (k + gridCount < reliefMesh.Thickness.Count) reliefMesh.Thickness[k + gridCount] = pt;
+            }
+        }
 
         var combined = body.Clone();
         combined.SetInitialPart(MeshPart.CustomBody);
@@ -272,7 +289,7 @@ public static class CustomStlModes
 
         if (s.WrapUv == WrapUvMapping.ExistingOrPlanar)
             notes.Add(new Note(NoteKeys.WrapNoUv, 0));
-        var uvOf = MakeUvFunction(mesh, s, notes);
+        var uvOf = MakeUvFunction(mesh, img, s, notes);
         mesh = SubdivideAdaptive(mesh, img, s, uvOf, ct, triangleBudget);
 
         // Solidify if open (fill holes; if still open, add an inner shell).
@@ -308,10 +325,12 @@ public static class CustomStlModes
         for (int i = 0; i < mesh.Vertices.Count; i++)
         {
             if ((i & 8191) == 0) ct.ThrowIfCancellationRequested();
-            var (pu, pvTop) = uvOf(mesh.Vertices[i]);
+            var (pu, pvTop, insidePhoto) = uvOf(mesh.Vertices[i]);
             double px = pu * img.Width, py = pvTop * img.Height;
             double lum;
-            if (s.AlphaMode != AlphaMode.BlendWhite && img.SampleAlpha(px, py) < 0.999)
+            if (planarSideMask && !insidePhoto)
+                lum = 0.5; // outside the placed photo: no displacement (neutral)
+            else if (s.AlphaMode != AlphaMode.BlendWhite && img.SampleAlpha(px, py) < 0.999)
                 lum = s.AlphaMode == AlphaMode.TransparentFull ? 1 : 0;
             else
             {
@@ -372,8 +391,9 @@ public static class CustomStlModes
         return sum / (3.0 * mesh.TriangleCount);
     }
 
-    /// <summary>UV per point: returns (u, vTop), both nominally 0..1.</summary>
-    private static Func<Vector3, (double, double)> MakeUvFunction(Mesh mesh, LithophaneSettings s, List<Note> notes)
+    /// <summary>UV per point: returns (u, vTop, insidePhoto). Inside is false only for
+    /// planar mapping outside the placed photo rectangle (e.g. Fit margins).</summary>
+    private static Func<Vector3, (double, double, bool)> MakeUvFunction(Mesh mesh, GrayImage img, LithophaneSettings s, List<Note> notes)
     {
         var (mn, mx) = mesh.Bounds();
         var centre = (mn + mx) / 2;
@@ -381,6 +401,20 @@ public static class CustomStlModes
         var axes = FaceAxes.For(s.CustomStlFaceDirection);
         double uMinP = mesh.Vertices.Min(v => axes.CoordU(v)), uMaxP = mesh.Vertices.Max(v => axes.CoordU(v));
         double vMinP = mesh.Vertices.Min(v => axes.CoordV(v)), vMaxP = mesh.Vertices.Max(v => axes.CoordV(v));
+
+        // Planar mapping goes through the same photo placement as face relief
+        // (Fit preserves aspect, Fill crops focal-aware, Stretch fills; scale %,
+        // offsets, rotation and mirror apply). Previously it stretched the photo
+        // over the whole bounding box, vertically squashing/squaring it — the
+        // main reason planar wrap looked distorted.
+        double inset = Math.Max(0, s.CustomStlInset);
+        double rectU0 = uMinP + inset, rectU1 = uMaxP - inset;
+        double rectV0 = vMinP + inset, rectV1 = vMaxP - inset;
+        if (rectU1 - rectU0 < 0.1) { rectU0 = uMinP; rectU1 = uMaxP; }
+        if (rectV1 - rectV0 < 0.1) { rectV0 = vMinP; rectV1 = vMaxP; }
+        double centreU = (rectU0 + rectU1) / 2, centreV = (rectV0 + rectV1) / 2;
+        var photoMapping = new PhotoMapping(img, rectU1 - rectU0, rectV1 - rectV0, s, effectiveMirror: false);
+
         return s.WrapUv switch
         {
             WrapUvMapping.Spherical => p =>
@@ -389,44 +423,47 @@ public static class CustomStlModes
                 double r = Math.Max(1e-9, d.Length());
                 double u = Math.Atan2(d.Y, d.X) / (2 * Math.PI) + 0.5;
                 double vTop = Math.Acos(Math.Clamp(d.Z / r, -1, 1)) / Math.PI;
-                return (u, vTop);
+                return (u, vTop, true);
             },
             WrapUvMapping.Planar or WrapUvMapping.ExistingOrPlanar => p =>
             {
-                double u = (axes.CoordU(p) - uMinP) / Math.Max(1e-9, uMaxP - uMinP);
-                double vTop = 1 - (axes.CoordV(p) - vMinP) / Math.Max(1e-9, vMaxP - vMinP);
-                return (u, vTop);
+                var (pu, pvTop) = photoMapping.Map(axes.CoordU(p) - centreU, axes.CoordV(p) - centreV);
+                return (pu, pvTop, photoMapping.Inside(pu, pvTop));
             },
             _ => p => // Cylindrical about Z through the bbox centre
             {
                 double u = Math.Atan2(p.Y - centre.Y, p.X - centre.X) / (2 * Math.PI) + 0.5;
                 double vTop = 1 - (p.Z - mn.Z) / rangeZ;
-                return (u, vTop);
+                return (u, vTop, true);
             },
         };
     }
 
     private static Mesh SubdivideAdaptive(Mesh mesh, GrayImage img, LithophaneSettings s,
-        Func<Vector3, (double, double)> uvOf, CancellationToken ct, int triangleBudget = 300_000)
+        Func<Vector3, (double, double, bool)> uvOf, CancellationToken ct, int triangleBudget = 300_000)
     {
-        // Conforming red-green subdivision.
+        // Conforming longest-edge bisection subdivision.
         //
-        // The previous version split individual triangles into 4 without touching their
+        // The first version split individual triangles into 4 without touching their
         // neighbours, creating T-junction cracks (boundary/non-manifold edges, torn
-        // rendering) — and a gradient-only split criterion that fired almost everywhere
-        // on smooth photos. Here:
-        //  * Marked triangles are red-split (into 4, shared welded midpoints).
+        // rendering). Splitting all edges also preserves the source mesh's aspect
+        // ratio forever — a 10:1 sliver stays 10:1 — wasting triangles on the short
+        // direction and leaving the long direction under-sampled (vertical streaks).
+        // Here:
+        //  * Marked triangles are bisected along their LONGEST edge only (shared
+        //    welded midpoints), which improves aspect ratio over passes and spends
+        //    triangles where they are needed.
         //  * A closure pass fan-splits any neighbour that inherited a hanging midpoint,
         //    so the mesh stays watertight/conforming by construction.
-        //  * A triangle is marked when it covers many photo pixels (>24 px in UV) or
-        //    when linearly interpolating the photo across it is inaccurate
-        //    (centroid luminance vs. vertex average differs by >0.03). Smooth gradients
-        //    therefore stop early; coarse meshes (e.g. a 276-triangle bracket) keep
-        //    refining well past WrapSubdivisions (the minimum pass count) until the
-        //    photo is resolved or the triangle budget is reached.
+        //  * A triangle is marked when its longest edge exceeds the physical target
+        //    (1/Resolution mm, like the built-in grid spacing), when it covers many
+        //    photo pixels (>12 px in UV), or when linearly interpolating the photo
+        //    across it is inaccurate (centroid luminance vs. vertex average >0.015).
+        //    Coarse meshes (e.g. a 276-triangle bracket) keep refining well past
+        //    WrapSubdivisions (the minimum pass count) until resolved or budget-hit.
         int minPasses = Math.Clamp(s.WrapSubdivisions, 0, 4);
         if (minPasses == 0) return mesh;
-        int maxPasses = Math.Max(minPasses, 6);
+        int maxPasses = Math.Max(minPasses, 24);
 
         var verts = new List<Vector3>(mesh.Vertices);
         var thick = new List<float>(mesh.Thickness);
@@ -456,16 +493,25 @@ public static class CustomStlModes
 
         double LumAt(Vector3 p)
         {
-            var (pu, pv) = uvOf(p);
+            var (pu, pv, _) = uvOf(p);
             double px = pu * img.Width, py = pv * img.Height;
             return s.WrapMirrorWrap && s.WrapUv is WrapUvMapping.Cylindrical or WrapUvMapping.Spherical
                 ? img.SampleMirror(px, py) : img.Sample(px, py);
         }
 
+        // Physical target edge length tied to Resolution (points/mm), like the built-in
+        // shapes' grid spacing — subdivided meshes otherwise stop at a photo-pixel
+        // spacing that looks noticeably softer than a built-in grid at the same size.
+        double targetEdgeMm = Math.Clamp(1.0 / Math.Max(0.05, s.Resolution), 0.1, 1.0);
+
         bool NeedsSplit((int A, int B, int C) tri)
         {
             var pa = verts[tri.A]; var pb = verts[tri.B]; var pc = verts[tri.C];
-            var (ua, va) = uvOf(pa); var (ub, vb) = uvOf(pb); var (uc, vc) = uvOf(pc);
+            double physEdge = Math.Max(
+                Vector3.Distance(pa, pb),
+                Math.Max(Vector3.Distance(pb, pc), Vector3.Distance(pc, pa)));
+            if (physEdge > targetEdgeMm) return true;
+            var (ua, va, _) = uvOf(pa); var (ub, vb, _) = uvOf(pb); var (uc, vc, _) = uvOf(pc);
             double EdgePx(double du, double dv)
             {
                 if (s.WrapUv is WrapUvMapping.Cylindrical or WrapUvMapping.Spherical)
@@ -476,10 +522,10 @@ public static class CustomStlModes
                 EdgePx(Math.Abs(ua - ub), Math.Abs(va - vb)),
                 Math.Max(EdgePx(Math.Abs(ub - uc), Math.Abs(vb - vc)),
                          EdgePx(Math.Abs(uc - ua), Math.Abs(vc - va))));
-            if (maxEdge > 24) return true;
+            if (maxEdge > 12) return true;
             var centroid = (pa + pb + pc) / 3f;
             double err = Math.Abs(LumAt(centroid) - (LumAt(pa) + LumAt(pb) + LumAt(pc)) / 3.0);
-            return err > 0.03;
+            return err > 0.015;
         }
 
         for (int pass = 0; pass < maxPasses; pass++)
@@ -494,16 +540,30 @@ public static class CustomStlModes
             if (pass >= minPasses && projected > triangleBudget) break;
             if (tris.Count > 2_000_000) break;
 
-            var split = new List<(int A, int B, int C)>(tris.Count + 3 * markedCount);
+            var split = new List<(int A, int B, int C)>(tris.Count + 2 * markedCount);
             for (int i = 0; i < tris.Count; i++)
             {
                 var (a, b, c) = tris[i];
                 if (!marked[i]) { split.Add((a, b, c)); continue; }
-                int mab = Mid(a, b), mbc = Mid(b, c), mca = Mid(c, a);
-                split.Add((a, mab, mca));
-                split.Add((mab, b, mbc));
-                split.Add((mca, mbc, c));
-                split.Add((mab, mbc, mca));
+                // Bisect along the longest physical edge (orientation-preserving).
+                float dab = Vector3.DistanceSquared(verts[a], verts[b]);
+                float dbc = Vector3.DistanceSquared(verts[b], verts[c]);
+                float dca = Vector3.DistanceSquared(verts[c], verts[a]);
+                if (dab >= dbc && dab >= dca)
+                {
+                    int m = Mid(a, b);
+                    split.Add((a, m, c)); split.Add((m, b, c));
+                }
+                else if (dbc >= dca)
+                {
+                    int m = Mid(b, c);
+                    split.Add((b, m, a)); split.Add((m, c, a));
+                }
+                else
+                {
+                    int m = Mid(c, a);
+                    split.Add((c, m, b)); split.Add((m, a, b));
+                }
             }
 
             // Closure: fan-split every triangle that inherited a hanging midpoint.

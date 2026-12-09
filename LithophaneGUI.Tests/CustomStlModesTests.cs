@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Numerics;
 using LithophaneGUI.Core;
+using LithophaneGUI.Rendering;
 using Xunit;
 
 namespace LithophaneGUI.Tests;
@@ -216,6 +217,10 @@ public class CustomStlModesTests : IDisposable
         var ranges = mesh.PartRanges();
         Assert.Contains(ranges, r => r.Kind == MeshPart.CustomRelief);
         Assert.Contains(ranges, r => r.Kind == MeshPart.CustomBody);
+        // Preview thickness parity with built-ins: white (raised) => MinThickness (glows).
+        var reliefRange = ranges.Single(r => r.Kind == MeshPart.CustomRelief);
+        float minReliefT = mesh.Thickness.Skip(reliefRange.VertexStart).Take(reliefRange.VertexCount).Min();
+        Assert.True(Math.Abs(minReliefT - 0.8f) < 0.05, $"relief preview thickness min {minReliefT}");
     }
 
     [Fact]
@@ -403,6 +408,68 @@ public class CustomStlModesTests : IDisposable
         Assert.InRange(MaxRadiusNear(270), 19.9, 20.1);
         Assert.InRange(MaxRadiusNear(0), 19.9, 20.1);
         Assert.True(MeshAnalysis.Analyse(mesh).Watertight);
+    }
+
+    [Fact]
+    public void Wrap_Planar_FitPlacement_PreservesAspect_OutsidePhotoNeutral()
+    {
+        // Planar wrap previously stretched the photo over the whole bbox (aspect
+        // distortion) and displaced everywhere. With Fit placement on a wide photo,
+        // only the centred band should be displaced; outside it must be neutral.
+        string path = WriteStl(CylinderSolid(20, 40, seg: 32, rings: 4), "fit.stl");
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.WrapDisplacement, CustomStlPath = path,
+            WrapUv = WrapUvMapping.Planar, CustomStlFaceDirection = FaceDirection.PosY,
+            CustomStlPhotoPlacement = PhotoPlacement.Fit,
+            WrapDepth = 4, WrapSubdivisions = 1,
+        };
+        var (mesh, _, _) = CustomStlModes.GenerateWrap(GradientX(64, 16), s);
+        double MaxRadiusNear(double angleDeg, double zTarget)
+        {
+            double target = angleDeg * Math.PI / 180;
+            double best = 0;
+            foreach (var v in mesh.Vertices)
+            {
+                if (Math.Abs(v.Z - zTarget) > 2) continue;
+                double ang = Math.Atan2(v.Y, v.X);
+                double d = Math.Abs(((ang - target + Math.PI * 3) % (2 * Math.PI)) - Math.PI);
+                if (d < 0.15) best = Math.Max(best, Math.Sqrt(v.X * v.X + v.Y * v.Y));
+            }
+            return best;
+        }
+        // Inside the fitted photo band (z=20), bright side (pu~0.87) pushed out.
+        Assert.True(MaxRadiusNear(135, 20) > 21, $"inside band radius {MaxRadiusNear(135, 20)}");
+        // Outside the band (base ring z=0): neutral, original radius.
+        Assert.InRange(MaxRadiusNear(135, 0), 19.9, 20.1);
+    }
+
+    [Fact]
+    public void BacklitPreview_CustomReliefPartsRenderBright()
+    {
+        // Regression: CustomBody/CustomRelief had no backlit vertex colour (rendered
+        // black), unlike built-in Lithophane/Stand parts.
+        string path = WriteStl(OvalExtrusion(), "ovalbacklit.stl");
+        var white = new GrayImage(20, 20, Enumerable.Repeat(1f, 400).ToArray());
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.FaceRelief, CustomStlPath = path,
+            CustomStlFaceDirection = FaceDirection.NegY,
+            CustomStlRaiseDepth = 5, CustomStlEmbedDepth = 0.2, CustomStlInset = 1,
+        };
+        var (mesh, _) = CustomStlModes.GenerateFaceRelief(white, s);
+        var cam = new OrbitCamera();
+        cam.Frame(mesh);
+        cam.Yaw = 0; cam.Pitch = 0.05f;
+        var pixels = new int[300 * 300];
+        new SoftwareRenderer().Render(mesh, cam, 300, 300, backlit: true, LightSimulation.Default, pixels);
+        int bright = 0;
+        foreach (int p in pixels)
+        {
+            int lum = (((p >> 16) & 255) + ((p >> 8) & 255) + (p & 255)) / 3;
+            if (lum > 80) bright++;
+        }
+        Assert.True(bright > 2000, $"backlit relief should glow like built-ins, bright pixels={bright}");
     }
 
     // ------------------------------------------------------------ Prompt 4
