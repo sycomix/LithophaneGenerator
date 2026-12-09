@@ -287,6 +287,19 @@ public static class CustomStlModes
         var sharp = SharpVertices(mesh, s.WrapCreaseAngle);
         double gamma = Math.Clamp(s.Gamma, 0.1, 10);
         double sign = s.WrapInvert ? -1 : 1;
+        // Planar wrap is a one-sided projection: only vertices whose normal points along
+        // the chosen face direction should move. Without this mask the photo is displaced
+        // on every face it projects onto (top rim, back, side walls) — the "wrong side"
+        // problem — so fade displacement in by normal alignment.
+        bool planarSideMask = s.WrapUv is WrapUvMapping.Planar or WrapUvMapping.ExistingOrPlanar;
+        var planarAxes = FaceAxes.For(s.CustomStlFaceDirection);
+        double SideMask(Vector3 normal)
+        {
+            if (!planarSideMask) return 1;
+            double a = Vector3.Dot(normal, planarAxes.Normal);
+            double t = Math.Clamp((a - 0.35) / 0.4, 0, 1);
+            return t * t * (3 - 2 * t);
+        }
         double tMax = Math.Max(0.1, s.Thickness);
         double tMin = Math.Clamp(s.MinThickness, 0.05, tMax);
         while (mesh.Thickness.Count < mesh.Vertices.Count) mesh.Thickness.Add(0);
@@ -307,12 +320,18 @@ public static class CustomStlModes
                 if (gamma != 1) lum = Math.Pow(Math.Clamp(lum, 0, 1), gamma);
                 if (s.Negative) lum = 1 - lum;
             }
-            double disp = sign * s.WrapDepth * (lum - 0.5);
+            double mask = SideMask(normals[i]);
+            double disp = sign * s.WrapDepth * (lum - 0.5) * mask;
             mesh.Vertices[i] += normals[i] * (float)disp;
             // Per-vertex thickness for the backlit preview: dark = thick, bright = thin
             // (same convention as HeightMap), inverted when the displacement is inverted.
             // Leaving this at 0 made the backlit view blow out to pure white.
-            double tonal = s.WrapInvert ? lum : 1 - lum;
+            // Derive it from the actual (possibly masked) displacement so undisplaced
+            // sides don't show a ghost image in backlit view.
+            double effLum = s.WrapDepth > 1e-9
+                ? Math.Clamp(0.5 + disp / (sign * s.WrapDepth), 0, 1)
+                : lum;
+            double tonal = s.WrapInvert ? effLum : 1 - effLum;
             mesh.Thickness[i] = (float)(tMin + Math.Clamp(tonal, 0, 1) * (tMax - tMin));
         }
 

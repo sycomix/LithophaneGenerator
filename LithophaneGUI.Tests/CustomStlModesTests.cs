@@ -370,6 +370,41 @@ public class CustomStlModesTests : IDisposable
             $"mid-height bright {RadiusAt(0.95)} vs dark {RadiusAt(0.05)}");
     }
 
+    [Fact]
+    public void Wrap_Planar_OnlyChosenSideDisplaced()
+    {
+        // Regression: planar wrap displaced every vertex the projection touched
+        // (top rim, back, side walls) — the photo landed on the wrong side.
+        // With face = +Y, the +Y side of a cylinder must move out and the -Y side
+        // must stay exactly on the original radius.
+        string path = WriteStl(CylinderSolid(20, 40, seg: 32, rings: 4), "side.stl");
+        var white = new GrayImage(16, 16, Enumerable.Repeat(1f, 256).ToArray());
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.WrapDisplacement, CustomStlPath = path,
+            WrapUv = WrapUvMapping.Planar, CustomStlFaceDirection = FaceDirection.PosY,
+            WrapDepth = 4, WrapSubdivisions = 1,
+        };
+        var (mesh, _, _) = CustomStlModes.GenerateWrap(white, s);
+        double MaxRadiusNear(double angleDeg)
+        {
+            double target = angleDeg * Math.PI / 180;
+            double best = 0;
+            foreach (var v in mesh.Vertices)
+            {
+                if (v.Z < 15 || v.Z > 25) continue;
+                double ang = Math.Atan2(v.Y, v.X);
+                double d = Math.Abs(((ang - target + Math.PI * 3) % (2 * Math.PI)) - Math.PI);
+                if (d < 0.2) best = Math.Max(best, Math.Sqrt(v.X * v.X + v.Y * v.Y));
+            }
+            return best;
+        }
+        Assert.True(MaxRadiusNear(90) > 21.5, $"+Y side should be displaced out, got {MaxRadiusNear(90)}");
+        Assert.InRange(MaxRadiusNear(270), 19.9, 20.1);
+        Assert.InRange(MaxRadiusNear(0), 19.9, 20.1);
+        Assert.True(MeshAnalysis.Analyse(mesh).Watertight);
+    }
+
     // ------------------------------------------------------------ Prompt 4
 
     [Fact]
