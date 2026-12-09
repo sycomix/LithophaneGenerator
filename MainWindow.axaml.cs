@@ -507,7 +507,7 @@ public partial class MainWindow : Window
         StandDepthLabel.Opacity = StandHeightLabel.Opacity = stand ? 1 : 0.5;
 
         bool custom = shape is ShapeType.CustomStl or ShapeType.FaceRelief or ShapeType.WrapDisplacement;
-        if (CustomPanel != null) CustomPanel.IsVisible = custom;
+        if (CustomPanel != null) CustomPanel.IsVisible = true; // always discoverable; settings only apply to Custom shapes
         if (PlacementPanel != null) PlacementPanel.IsVisible = shape == ShapeType.FaceRelief;
         if (Preview != null) Preview.FacePickMode = custom && FacePickCheck?.IsChecked == true;
         if (custom && _previewSettings != null) SyncPlacementView(ReadSettings());

@@ -179,7 +179,7 @@
 
 
           <!-- Custom STL (Prompts 1-3, 5) -->
-          <Expander x:Name="CustomPanel" Header="{l:T Custom.Header}" IsExpanded="True" IsVisible="False">
+          <Expander x:Name="CustomPanel" Header="{l:T Custom.Header}" IsExpanded="True">
             <StackPanel Spacing="4">
               <Button Content="{l:T Custom.ChooseStl}" Click="OnChooseStlClick" />
               <TextBlock x:Name="CustomStlPathText" Classes="hint" Text="{l:T Custom.NoStl}" TextWrapping="Wrap" />
@@ -251,7 +251,7 @@
           </Expander>
 
           <!-- Image pipeline (Prompt 6) -->
-          <Expander Header="{l:T Pipeline.Header}" IsExpanded="False">
+          <Expander Header="{l:T Pipeline.Header}" IsExpanded="True">
             <StackPanel Spacing="4">
               <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
                 <TextBlock Classes="label" Grid.Row="0" Text="{l:T Pipeline.Luminance}" />
@@ -282,7 +282,7 @@
           </Expander>
 
           <!-- Printability (Prompt 7) -->
-          <Expander Header="{l:T Print.Header}" IsExpanded="False">
+          <Expander Header="{l:T Print.Header}" IsExpanded="True">
             <StackPanel Spacing="4">
               <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
                 <TextBlock Classes="label" Grid.Row="0" Text="{l:T Print.Nozzle}" />
