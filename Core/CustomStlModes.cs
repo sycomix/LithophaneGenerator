@@ -146,6 +146,7 @@ public static class CustomStlModes
 
         var relief = new float[nu * nv];
         var basePos = new Vector3[nu * nv];
+        var valid = new bool[nu * nv];
         ct.ThrowIfCancellationRequested();
         for (int j = 0; j < nv; j++)
         {
@@ -153,7 +154,9 @@ public static class CustomStlModes
             for (int i = 0; i < nu; i++)
             {
                 double u = uMin + (uMax - uMin) * i / (nu - 1);
-                double tSurf = query.HeightAt(u, v);
+                // Exact ray hit only: grid points over gaps between parts, outside the
+                // silhouette, or over cutout holes stay invalid and get no shell.
+                bool hit = query.TryHeightAt(u, v, out double tSurf);
                 var (pu, pvTop) = mapping.Map(u - centreU, v - centreV);
                 double lum01 = 0;
                 if (mapping.Inside(pu, pvTop))
@@ -170,34 +173,15 @@ public static class CustomStlModes
                 }
                 double relief01 = s.CustomStlReliefInversion == ReliefInversion.Inverted ? 1 - lum01 : lum01;
                 int k = j * nu + i;
+                valid[k] = hit;
                 relief[k] = (float)(depth * relief01);
-                basePos[k] = axes.Point(u, v, tSurf - embed);
+                basePos[k] = hit ? axes.Point(u, v, tSurf - embed) : axes.Point(u, v, -embed);
             }
         }
         ct.ThrowIfCancellationRequested();
 
-        var reliefMesh = new Mesh();
-        LithophaneGenerator.AddSlab(reliefMesh, nu, nv, false,
-            (i, j) => (basePos[j * nu + i], axes.Normal),
-            (i, j) => (float)(embed + relief[j * nu + i]));
-        if (reliefMesh.SignedVolume() < 0) reliefMesh.FlipWinding();
-        // Preview thickness (metadata only; exported geometry is unchanged): map relief
-        // height to backlit thickness the same way built-in shapes map luminance —
-        // raised/bright = thin = glows, recessed/dark = thick. AddSlab stored the
-        // physical embed+raise here, which would invert the photo in backlit view
-        // and make it look muddy compared with the built-in shapes.
-        {
-            double tMaxP = Math.Max(0.1, s.Thickness);
-            double tMinP = Math.Clamp(s.MinThickness, 0.05, tMaxP);
-            int gridCount = nu * nv;
-            for (int k = 0; k < gridCount && k < relief.Length; k++)
-            {
-                double relief01 = depth > 1e-9 ? Math.Clamp(relief[k] / depth, 0, 1) : 0;
-                float pt = (float)(tMinP + (1 - relief01) * (tMaxP - tMinP));
-                if (k < reliefMesh.Thickness.Count) reliefMesh.Thickness[k] = pt;
-                if (k + gridCount < reliefMesh.Thickness.Count) reliefMesh.Thickness[k + gridCount] = pt;
-            }
-        }
+        var reliefMesh = BuildReliefShell(axes, nu, nv, valid, basePos, relief, embed, depth, s);
+        if (reliefMesh.TriangleCount > 0 && reliefMesh.SignedVolume() < 0) reliefMesh.FlipWinding();
 
         var combined = body.Clone();
         combined.SetInitialPart(MeshPart.CustomBody);
@@ -209,6 +193,78 @@ public static class CustomStlModes
             combined.Thickness[i] = (float)bodyT;
         combined.Append(reliefMesh, MeshPart.CustomRelief);
         return (combined, report);
+    }
+
+    /// <summary>
+    /// Builds the closed relief shell over valid grid points only: top surface at
+    /// base+embed+relief, bottom at base (embedded in the body), side walls along the
+    /// valid-region boundary. Gaps between parts and body holes get no shell membrane.
+    /// Preview thickness (metadata only) maps raised=thin/glowing like built-in shapes.
+    /// </summary>
+    private static Mesh BuildReliefShell(FaceAxes axes, int nu, int nv, bool[] valid,
+        Vector3[] basePos, float[] relief, double embed, double depth, LithophaneSettings s)
+    {
+        var mesh = new Mesh();
+        double tMaxP = Math.Max(0.1, s.Thickness);
+        double tMinP = Math.Clamp(s.MinThickness, 0.05, tMaxP);
+        var top = new int[nu * nv];
+        var bot = new int[nu * nv];
+        Array.Fill(top, -1); Array.Fill(bot, -1);
+        for (int k = 0; k < valid.Length; k++)
+        {
+            if (!valid[k]) continue;
+            double relief01 = depth > 1e-9 ? Math.Clamp(relief[k] / depth, 0, 1) : 0;
+            float pt = (float)(tMinP + (1 - relief01) * (tMaxP - tMinP));
+            top[k] = mesh.Vertices.Count;
+            mesh.Vertices.Add(basePos[k] + axes.Normal * (float)(embed + relief[k]));
+            mesh.Thickness.Add(pt); mesh.Illumination.Add(1);
+            bot[k] = mesh.Vertices.Count;
+            mesh.Vertices.Add(basePos[k]);
+            mesh.Thickness.Add(pt); mesh.Illumination.Add(1);
+        }
+        bool CellValid(int i, int j) => i >= 0 && j >= 0 && i < nu - 1 && j < nv - 1
+            && valid[j * nu + i] && valid[j * nu + i + 1]
+            && valid[(j + 1) * nu + i] && valid[(j + 1) * nu + i + 1];
+        void Quad(int a, int b, int c, int d)
+        {
+            // (a,b,c),(a,c,d) with a=origin corner going +U then +V.
+            mesh.Indices.Add(a); mesh.Indices.Add(b); mesh.Indices.Add(c);
+            mesh.Indices.Add(a); mesh.Indices.Add(c); mesh.Indices.Add(d);
+        }
+        void Wall(int at, int bt, int ab, int bb, bool flip)
+        {
+            if (!flip) { mesh.Indices.Add(bt); mesh.Indices.Add(at); mesh.Indices.Add(ab); mesh.Indices.Add(bt); mesh.Indices.Add(ab); mesh.Indices.Add(bb); }
+            else { mesh.Indices.Add(at); mesh.Indices.Add(bt); mesh.Indices.Add(bb); mesh.Indices.Add(at); mesh.Indices.Add(bb); mesh.Indices.Add(ab); }
+        }
+        for (int j = 0; j < nv - 1; j++)
+            for (int i = 0; i < nu - 1; i++)
+            {
+                if (!CellValid(i, j)) continue;
+                int k00 = j * nu + i, k10 = k00 + 1, k01 = k00 + nu, k11 = k01 + 1;
+                Quad(top[k00], top[k10], top[k11], top[k01]);
+                Quad(bot[k00], bot[k01], bot[k11], bot[k10]);
+            }
+        // Boundary walls along horizontal edges (i,j)-(i+1,j).
+        for (int j = 0; j < nv; j++)
+            for (int i = 0; i < nu - 1; i++)
+            {
+                int ka = j * nu + i, kb = ka + 1;
+                if (!valid[ka] || !valid[kb]) continue;
+                bool above = CellValid(i, j), below = CellValid(i, j - 1);
+                if (above == below) continue;
+                Wall(top[ka], top[kb], bot[ka], bot[kb], flip: below);
+            }
+        // Boundary walls along vertical edges (i,j)-(i,j+1).
+        for (int j = 0; j < nv - 1; j++)
+            for (int i = 0; i < nu; i++)
+            {
+                int ka = j * nu + i, kb = ka + nu;
+                if (!valid[ka] || !valid[kb]) continue;
+                bool right = CellValid(i, j), left = CellValid(i - 1, j);
+                if (left == right) continue;
+                Wall(top[ka], top[kb], bot[ka], bot[kb], flip: right);
+            }
+        return mesh;
     }
 
     /// <summary>Heightfield query: outermost body surface along −normal, bucketed by face-plane cell.</summary>
@@ -251,7 +307,8 @@ public static class CustomStlModes
 
         private int ClampI(double f, int n) => Math.Clamp((int)Math.Floor(f), 0, n - 1);
 
-        public double HeightAt(double u, double v)
+        /// <summary>Exact ray hit only (false over gaps/holes/outside the silhouette).</summary>
+        public bool TryHeightAt(double u, double v, out double height)
         {
             int ci = ClampI((u - _uMin) / _cellU, _cols);
             int cj = ClampI((v - _vMin) / _cellV, _rows);
@@ -270,7 +327,13 @@ public static class CustomStlModes
                         if (tn > best) best = tn;
                     }
                 }
-            if (double.IsFinite(best)) return best;
+            height = best;
+            return double.IsFinite(best);
+        }
+
+        public double HeightAt(double u, double v)
+        {
+            if (TryHeightAt(u, v, out double best)) return best;
             // Fallback: nearest vertex in the face plane.
             double bd = double.MaxValue; double bt = 0;
             foreach (var vert in _mesh.Vertices)

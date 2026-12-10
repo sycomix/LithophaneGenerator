@@ -547,6 +547,37 @@ public class CustomStlModesTests : IDisposable
         Assert.Equal(3, MeshImporter.EffectivePaths(loaded.Settings).Count);
     }
 
+    [Fact]
+    public void FaceRelief_MultiPart_ShellOnlyOverParts_NotAcrossGap()
+    {
+        var a = Frustum(20, 10, 40);
+        var b = Frustum(10, 5, 20);
+        b.Translate(new Vector3(100, 0, 0));
+        string pa = WriteStl(a, "gapA.stl");
+        string pb = WriteStl(b, "gapB.stl");
+        var white = new GrayImage(20, 20, Enumerable.Repeat(1f, 400).ToArray());
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.FaceRelief,
+            CustomStlPath = pa,
+            CustomStlPaths = new List<string> { pa, pb },
+            CustomStlFaceDirection = FaceDirection.PosZ,
+            CustomStlRaiseDepth = 3, CustomStlEmbedDepth = 0.2, CustomStlInset = 1,
+        };
+        var (mesh, _) = CustomStlModes.GenerateFaceRelief(white, s);
+        var relief = mesh.PartRanges().Single(r => r.Kind == MeshPart.CustomRelief);
+        bool overA = false, overB = false, inGap = false;
+        for (int i = relief.VertexStart; i < relief.VertexStart + relief.VertexCount; i++)
+        {
+            var v = mesh.Vertices[i];
+            if (Math.Abs(v.X) < 15) overA = true;
+            if (Math.Abs(v.X - 100) < 8) overB = true;
+            if (v.X > 30 && v.X < 80) inGap = true;
+        }
+        Assert.True(overA && overB);
+        Assert.False(inGap, "relief shell must not bridge the gap between parts");
+    }
+
     // ------------------------------------------------------------ Prompt 4
 
     [Fact]
