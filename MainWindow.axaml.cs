@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private bool _dirty;
     private bool _loadingProject;
     private string _customStlPath = "";
+    private List<string> _customStlPaths = new();
     private CancellationTokenSource? _exportCts;
     private bool _syncingPlacement;
 
@@ -160,6 +161,7 @@ public partial class MainWindow : Window
             LampDepth = V(LampDepthBox, 12),
             LampThroughHole = ThroughCheck.IsChecked == true,
             CustomStlPath = _customStlPath,
+            CustomStlPaths = new List<string>(_customStlPaths),
             CustomStlAxis = (CustomStlAxis)Math.Max(0, CustomAxisCombo.SelectedIndex),
             CustomStlScale = V(CustomScaleBox, 1),
             CustomStlVerticalPlacement = (CustomStlVerticalPlacement)Math.Max(0, CustomVertCombo.SelectedIndex),
@@ -235,8 +237,11 @@ public partial class MainWindow : Window
         LampDiameterBox.Value = (decimal)s.LampDiameter;
         LampDepthBox.Value = (decimal)s.LampDepth;
         ThroughCheck.IsChecked = s.LampThroughHole;
-        _customStlPath = s.CustomStlPath ?? "";
-        CustomStlPathText.Text = string.IsNullOrEmpty(_customStlPath) ? Loc.Get("Custom.NoStl") : _customStlPath;
+        _customStlPaths = s.CustomStlPaths is { Count: > 0 } ? new List<string>(s.CustomStlPaths)
+            : (!string.IsNullOrEmpty(s.CustomStlPath) ? new List<string> { s.CustomStlPath } : new List<string>());
+        _customStlPath = _customStlPaths.FirstOrDefault() ?? "";
+        CustomStlPathText.Text = _customStlPaths.Count == 0 ? Loc.Get("Custom.NoStl")
+            : string.Join("\n", _customStlPaths.Select(Path.GetFileName));
         CustomAxisCombo.SelectedIndex = Math.Clamp((int)s.CustomStlAxis, 0, 2);
         CustomScaleBox.Value = (decimal)s.CustomStlScale;
         CustomVertCombo.SelectedIndex = Math.Clamp((int)s.CustomStlVerticalPlacement, 0, 2);
@@ -303,14 +308,13 @@ public partial class MainWindow : Window
     {
         try
         {
-            if (string.IsNullOrEmpty(_customStlPath)) { if (CustomStlReportText != null) CustomStlReportText.Text = ""; return; }
-            string path = _customStlPath;
+            if (_customStlPaths.Count == 0) { if (CustomStlReportText != null) CustomStlReportText.Text = ""; return; }
+            string pathKey = string.Join(";", _customStlPaths);
             // Capture UI values on the UI thread before any Task.Run (Avalonia controls
             // throw when touched from a background thread).
-            double scale = CustomScaleBox?.Value is { } v ? (double)v : 1;
             var settingsNow = ReadSettings();
-            var report = await Task.Run(() => MeshImporter.TryImport(path, scale));
-            if (path != _customStlPath || CustomStlReportText == null) return;
+            var report = await Task.Run(() => MeshImporter.TryImportForSettings(settingsNow));
+            if (pathKey != string.Join(";", _customStlPaths) || CustomStlReportText == null) return;
             string text = report.Describe();
             if (report.Success && settingsNow.Shape == ShapeType.CustomStl)
             {
@@ -320,7 +324,7 @@ public partial class MainWindow : Window
                     // Heavy import/profile work off the UI thread.
                     string? profileLine = await Task.Run(() =>
                     {
-                        var (mesh, _) = MeshImporter.Import(path, scale);
+                        var (mesh, _) = MeshImporter.ImportForSettings(settingsNow);
                         var profile = SilhouetteProfile.Extract(mesh, axis, 1.0);
                         return Loc.Get("Custom.ProfileInfo", profile.HeightMm, profile.Radius.Min(), profile.Radius.Max());
                     });
@@ -328,7 +332,7 @@ public partial class MainWindow : Window
                 }
                 catch (Exception ex) { text += "\n⚠ " + ex.Message; }
             }
-            if (path != _customStlPath) return;
+            if (pathKey != string.Join(";", _customStlPaths)) return;
             CustomStlReportText.Text = text;
             if (report.Success && PlacementView != null)
             {
@@ -353,15 +357,16 @@ public partial class MainWindow : Window
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
                 Title = Loc.Get("Custom.ChooseStl"),
-                AllowMultiple = false,
+                AllowMultiple = true,
                 FileTypeFilter = new[]
                 {
                     new FilePickerFileType("STL") { Patterns = new[] { "*.stl" } },
                     FilePickerFileTypes.All,
                 },
             });
-            if (files.FirstOrDefault()?.TryGetLocalPath() is { } path)
-                await SetCustomStlAsync(path);
+            var paths = files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
+            if (paths.Count > 0)
+                await SetCustomStlAsync(paths);
         }
         catch (Exception ex)
         {
@@ -369,25 +374,27 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task SetCustomStlAsync(string path)
+    private async Task SetCustomStlAsync(IReadOnlyList<string> paths)
     {
+        string label = paths.Count > 0 ? Path.GetFileName(paths[0]) : "?";
         try
         {
-            _customStlPath = path;
-            CustomStlPathText.Text = path;
-            // Capture the scale on the UI thread FIRST: reading CustomScaleBox.Value inside
-            // the Task.Run delegate touches an Avalonia control on a background thread and
-            // throws, escaping TryImport's catch and crashing via this async-void caller.
-            double scale = CustomScaleBox.Value is { } v ? (double)v : 1;
-            var report = await Task.Run(() => MeshImporter.TryImport(path, scale));
+            _customStlPaths = paths.ToList();
+            _customStlPath = paths.FirstOrDefault() ?? "";
+            CustomStlPathText.Text = string.Join("\n", paths.Select(Path.GetFileName));
+            // Capture all UI values on the UI thread FIRST (ReadSettings): reading any
+            // Avalonia control inside the Task.Run delegate touches it on a background
+            // thread and throws, escaping the import catch and crashing via async-void.
+            var settingsNow = ReadSettings();
+            var report = await Task.Run(() => MeshImporter.TryImportForSettings(settingsNow));
             if (!report.Success)
             {
-                SetStatus("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
-                CustomStlReportText.Text = Loc.Get("Status.StlFailed", Path.GetFileName(path), report.Error ?? "?");
+                SetStatus("Status.StlFailed", label, report.Error ?? "?");
+                CustomStlReportText.Text = Loc.Get("Status.StlFailed", label, report.Error ?? "?");
             }
             else
             {
-                SetStatus("Status.StlLoaded", Path.GetFileName(path), report.Describe());
+                SetStatus("Status.StlLoaded", label, report.Describe());
             }
             MarkDirty();
             await RefreshCustomReportAsync();
@@ -396,7 +403,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             // Choosing an STL must never crash the app: surface the reason instead.
-            try { SetStatus("Status.StlFailed", Path.GetFileName(path), ex.Message); } catch { /* window going away */ }
+            try { SetStatus("Status.StlFailed", label, ex.Message); } catch { /* window going away */ }
         }
     }
 
@@ -583,12 +590,12 @@ public partial class MainWindow : Window
                 await OpenProjectFileAsync(project);
             return;
         }
-        var stl = paths.FirstOrDefault(p => p.EndsWith(".stl", StringComparison.OrdinalIgnoreCase));
-        if (stl != null)
+        var stls = paths.Where(p => p.EndsWith(".stl", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (stls.Count > 0)
         {
             ShapeCombo.SelectedIndex = (int)ShapeType.CustomStl;
-            await SetCustomStlAsync(stl);
-            paths = paths.Where(p => !string.Equals(p, stl, StringComparison.OrdinalIgnoreCase)).ToList();
+            await SetCustomStlAsync(stls);
+            paths = paths.Where(p => !p.EndsWith(".stl", StringComparison.OrdinalIgnoreCase)).ToList();
             if (paths.Count == 0) return;
         }
         await AddFilesAsync(paths);
@@ -1017,14 +1024,23 @@ public partial class MainWindow : Window
         Images = _images.Select(i => new ProjectImage { SourcePath = i.Path, Data = i.FileData, Rotation = i.Rotation })
             .ToList(),
         };
-        // Embed the custom STL optionally so the project round-trips without the source file (Prompt 5).
-        if (proj.Settings.IsCustomStlMode && proj.Settings.CustomStlEmbedInProject
-            && !string.IsNullOrEmpty(proj.Settings.CustomStlPath) && File.Exists(proj.Settings.CustomStlPath))
+        // Embed the custom STL part(s) optionally so the project round-trips without the source files (Prompt 5).
+        if (proj.Settings.IsCustomStlMode && proj.Settings.CustomStlEmbedInProject)
         {
             try
             {
-                proj.CustomStlData = File.ReadAllBytes(proj.Settings.CustomStlPath);
-                proj.CustomStlName = Path.GetFileName(proj.Settings.CustomStlPath);
+                var effective = MeshImporter.EffectivePaths(proj.Settings);
+                var existing = effective.Where(File.Exists).ToList();
+                if (existing.Count > 0)
+                {
+                    proj.CustomStlData = File.ReadAllBytes(existing[0]);
+                    proj.CustomStlName = Path.GetFileName(existing[0]);
+                    if (existing.Count > 1)
+                    {
+                        proj.CustomStlDataAll = existing.Select(p => File.ReadAllBytes(p)).ToList();
+                        proj.CustomStlNamesAll = existing.Select(p => Path.GetFileName(p)!).ToList();
+                    }
+                }
             }
             catch { /* keep path-only round-trip */ }
         }
@@ -1053,6 +1069,26 @@ public partial class MainWindow : Window
                     project.Settings = project.Settings with { CustomStlPath = restored };
                 }
                 catch { /* fall back to the stored path */ }
+            }
+            if (project.CustomStlDataAll is { Count: > 0 } allData)
+            {
+                try
+                {
+                    string dir = Path.Combine(Path.GetTempPath(), "LithophaneGUI", "custom-stl");
+                    Directory.CreateDirectory(dir);
+                    var restoredPaths = new List<string>();
+                    for (int i = 0; i < allData.Count; i++)
+                    {
+                        string name = i < project.CustomStlNamesAll.Count && !string.IsNullOrWhiteSpace(project.CustomStlNamesAll[i])
+                            ? Path.GetFileName(project.CustomStlNamesAll[i]) : $"part{i}.stl";
+                        string restored = Path.Combine(dir, name);
+                        File.WriteAllBytes(restored, allData[i]);
+                        restoredPaths.Add(restored);
+                    }
+                    if (restoredPaths.Count > 0)
+                        project.Settings = project.Settings with { CustomStlPaths = restoredPaths, CustomStlPath = restoredPaths[0] };
+                }
+                catch { /* fall back to stored paths */ }
             }
             // The preset first: selecting it overwrites the lamp values, which ApplySettings then restores.
             LampPresetCombo.SelectedIndex = Math.Clamp(project.LampPreset, 0, LampPresets.Length);

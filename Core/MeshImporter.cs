@@ -73,6 +73,98 @@ public static class MeshImporter
         return (new Mesh(), fail);
     }
 
+    /// <summary>Effective STL part list for settings (multi-path wins over single path).</summary>
+    public static IReadOnlyList<string> EffectivePaths(LithophaneSettings s)
+    {
+        if (s.CustomStlPaths is { Count: > 0 }) return s.CustomStlPaths;
+        return string.IsNullOrWhiteSpace(s.CustomStlPath) ? Array.Empty<string>() : new[] { s.CustomStlPath };
+    }
+
+    /// <summary>
+    /// Imports several STL parts as one combined body, preserving their relative
+    /// positions (multi-part prints such as a soporte assembly). Scale-to-fit and
+    /// relief/wrap then operate on the combined object with one shared factor.
+    /// </summary>
+    public static (Mesh Mesh, ImportReport Report) ImportMultiple(IReadOnlyList<string> paths, double scale = 1,
+        CancellationToken ct = default, IProgress<double>? progress = null)
+    {
+        var combined = new Mesh();
+        var warnings = new List<string>();
+        double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+        int tris = 0, nonManifold = 0, boundary = 0, degenerate = 0;
+        bool allOk = true, allWatertight = paths.Count > 0;
+        string? firstError = null;
+        double volume = 0;
+        for (int idx = 0; idx < paths.Count; idx++)
+        {
+            ct.ThrowIfCancellationRequested();
+            progress?.Report(paths.Count == 0 ? 1 : (double)idx / paths.Count);
+            var (mesh, rep) = Import(paths[idx], scale, ct, progress);
+            warnings.AddRange(rep.Warnings);
+            if (!rep.Success || mesh.TriangleCount == 0)
+            {
+                allOk = false; allWatertight = false;
+                firstError ??= rep.Error ?? $"Could not import {paths[idx]}";
+                continue;
+            }
+            int offset = combined.Vertices.Count;
+            combined.Vertices.AddRange(mesh.Vertices);
+            combined.Thickness.AddRange(mesh.Thickness);
+            combined.Illumination.AddRange(mesh.Illumination);
+            while (combined.Thickness.Count < combined.Vertices.Count) combined.Thickness.Add(0);
+            while (combined.Illumination.Count < combined.Vertices.Count) combined.Illumination.Add(1);
+            foreach (int vi in mesh.Indices) combined.Indices.Add(vi + offset);
+            tris += mesh.TriangleCount;
+            degenerate += rep.DegenerateTriangles;
+            nonManifold += rep.NonManifoldEdges;
+            boundary += rep.BoundaryEdges;
+            allWatertight &= rep.Watertight;
+            volume += Math.Abs(mesh.SignedVolume());
+            var b = rep.Bounds;
+            minX = Math.Min(minX, b.MinX); maxX = Math.Max(maxX, b.MaxX);
+            minY = Math.Min(minY, b.MinY); maxY = Math.Max(maxY, b.MaxY);
+            minZ = Math.Min(minZ, b.MinZ); maxZ = Math.Max(maxZ, b.MaxZ);
+        }
+        progress?.Report(1);
+        string joined = string.Join(";", paths);
+        if (!allOk || combined.TriangleCount == 0)
+        {
+            var fail = new ImportReport(joined, false, firstError ?? "No STL parts could be imported.",
+                false, tris, tris > 0 ? (minX, maxX, minY, maxY, minZ, maxZ) : (0, 0, 0, 0, 0, 0),
+                tris > 0 ? (maxX - minX, maxY - minY, maxZ - minZ) : (0, 0, 0),
+                false, nonManifold, boundary, degenerate, volume, scale, warnings);
+            return (combined, fail);
+        }
+        var report = new ImportReport(joined, true, null, paths.Count > 0, tris,
+            (minX, maxX, minY, maxY, minZ, maxZ), (maxX - minX, maxY - minY, maxZ - minZ),
+            allWatertight, nonManifold, boundary, degenerate, volume, scale, warnings);
+        return (combined, report);
+    }
+
+    /// <summary>Imports the STL part(s) referenced by settings (single or multi).</summary>
+    public static (Mesh Mesh, ImportReport Report) ImportForSettings(LithophaneSettings s,
+        CancellationToken ct = default, IProgress<double>? progress = null)
+    {
+        var paths = EffectivePaths(s);
+        if (paths.Count == 0)
+        {
+            var rep = new ImportReport("", false, "No STL file chosen.", false, 0, (0, 0, 0, 0, 0, 0), (0, 0, 0), false, 0, 0, 0, 0, s.CustomStlScale, new());
+            return (new Mesh(), rep);
+        }
+        return paths.Count == 1
+            ? Import(paths[0], s.CustomStlScale, ct, progress)
+            : ImportMultiple(paths, s.CustomStlScale, ct, progress);
+    }
+
+    public static ImportReport TryImportForSettings(LithophaneSettings s)
+    {
+        try { return ImportForSettings(s).Report; }
+        catch (Exception ex)
+        {
+            return new ImportReport(string.Join(";", EffectivePaths(s)), false, ex.Message, false, 0, (0, 0, 0, 0, 0, 0), (0, 0, 0), false, 0, 0, 0, 0, s.CustomStlScale, new());
+        }
+    }
+
     /// <summary>Short canonical failure message for dialogs (never throws).</summary>
     public static ImportReport TryImport(string path, double scale = 1)
     {

@@ -38,6 +38,9 @@ public sealed class LithophaneProject
     /// <summary>Embedded custom STL bytes (Prompt 5), when EmbedInProject was on. Empty = use Settings.CustomStlPath.</summary>
     public byte[] CustomStlData { get; set; } = Array.Empty<byte>();
     public string CustomStlName { get; set; } = "";
+    /// <summary>Embedded multi-part STLs (all parts of one printed object), parallel to NamesAll.</summary>
+    public List<byte[]> CustomStlDataAll { get; set; } = new();
+    public List<string> CustomStlNamesAll { get; set; } = new();
 
     public void Save(string path)
     {

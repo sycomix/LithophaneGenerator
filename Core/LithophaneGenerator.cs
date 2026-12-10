@@ -75,7 +75,7 @@ public static class LithophaneGenerator
         HeightMap map;
         if (s.Shape == ShapeType.CustomStl)
         {
-            var (imported, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+            var (imported, report) = MeshImporter.ImportForSettings(s, ct);
             if (!report.Success)
                 throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
             var silProfile = SilhouetteProfile.Extract(imported, s.CustomStlAxis, 1.0);

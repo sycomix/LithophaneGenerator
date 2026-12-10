@@ -153,7 +153,7 @@ public sealed class CustomStlSurface : Surface
         if (importedMesh != null) mesh = importedMesh;
         else
         {
-            var (m, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale);
+            var (m, report) = MeshImporter.ImportForSettings(s);
             ImportReport = report;
             if (!report.Success)
                 throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");

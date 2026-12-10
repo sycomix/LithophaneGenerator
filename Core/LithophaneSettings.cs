@@ -176,6 +176,12 @@ public sealed record LithophaneSettings
     /// </summary>
     public string CustomStlPath { get; init; } = "";
     /// <summary>
+    /// Multiple STL parts forming one printed object (e.g. soporte superior + inferior +
+    /// luz panel). When non-empty this takes precedence over <see cref="CustomStlPath"/>;
+    /// parts keep their relative positions and share one scale-to-fit factor.
+    /// </summary>
+    public List<string> CustomStlPaths { get; init; } = new();
+    /// <summary>
     /// Axis about which the STL is revolved for silhouette mode (X/Y/Z).
     /// </summary>
     public CustomStlAxis CustomStlAxis { get; init; } = CustomStlAxis.Z;

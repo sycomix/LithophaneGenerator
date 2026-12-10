@@ -509,6 +509,44 @@ public class CustomStlModesTests : IDisposable
         Assert.InRange(max.X - min.X, 79, 81);
     }
 
+    [Fact]
+    public void ImportMultiple_CombinesParts_PreservingPositions()
+    {
+        var a = Frustum(20, 10, 40);
+        var b = Frustum(10, 5, 20);
+        b.Translate(new Vector3(100, 0, 0));
+        string pa = WriteStl(a, "partA.stl");
+        string pb = WriteStl(b, "partB.stl");
+        var (mesh, report) = MeshImporter.ImportMultiple(new[] { pa, pb }, 1);
+        Assert.True(report.Success, report.Error);
+        Assert.Equal(a.TriangleCount + b.TriangleCount, mesh.TriangleCount);
+        var (min, max) = mesh.Bounds();
+        // Union bounds: A spans x[-20,20], B x[90,110] -> width 130.
+        Assert.InRange(max.X - min.X, 129, 131);
+        Assert.True(report.Watertight);
+        Assert.Equal(report.Bounds.MaxX, max.X, precision: 2);
+    }
+
+    [Fact]
+    public void Project_RoundTrip_MultiPartPaths()
+    {
+        var project = new LithophaneProject
+        {
+            Settings = new LithophaneSettings
+            {
+                Shape = ShapeType.FaceRelief,
+                CustomStlPath = @"C:\parts\a.stl",
+                CustomStlPaths = new List<string> { @"C:\parts\a.stl", @"C:\parts\b.stl", @"C:\parts\c.stl" },
+            },
+        };
+        string path = Path.Combine(_dir, "multi.lipo");
+        project.Save(path);
+        var loaded = LithophaneProject.Load(path);
+        Assert.Equal(3, loaded.Settings.CustomStlPaths.Count);
+        Assert.Equal(@"C:\parts\b.stl", loaded.Settings.CustomStlPaths[1]);
+        Assert.Equal(3, MeshImporter.EffectivePaths(loaded.Settings).Count);
+    }
+
     // ------------------------------------------------------------ Prompt 4
 
     [Fact]

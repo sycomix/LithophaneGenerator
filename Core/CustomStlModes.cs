@@ -115,7 +115,7 @@ public static class CustomStlModes
     public static (Mesh Mesh, ImportReport Report) GenerateFaceRelief(
         GrayImage img, LithophaneSettings s, int maxNodes = int.MaxValue, CancellationToken ct = default)
     {
-        var (body, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+        var (body, report) = MeshImporter.ImportForSettings(s, ct);
         body = ApplyScaleToFit(body, s, ref report);
         if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
         var axes = FaceAxes.For(s.CustomStlFaceDirection);
@@ -308,7 +308,7 @@ public static class CustomStlModes
     public static (Mesh Mesh, ImportReport Report, List<Note> Notes) GenerateWrap(
         GrayImage img, LithophaneSettings s, CancellationToken ct = default, int triangleBudget = 300_000)
     {
-        var (mesh, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+        var (mesh, report) = MeshImporter.ImportForSettings(s, ct);
         mesh = ApplyScaleToFit(mesh, s, ref report);
         if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
         var notes = new List<Note>();
