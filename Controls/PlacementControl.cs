@@ -34,8 +34,9 @@ public sealed class PlacementControl : Control
 
     public PlacementControl()
     {
-        Height = 170;
+        Height = 190;
         ClipToBounds = true;
+        Cursor = new Cursor(StandardCursorType.SizeAll);
     }
 
     private Rect FaceRect()
@@ -90,9 +91,9 @@ public sealed class PlacementControl : Control
         var center = p.Center;
         // Rotate handle (accounting crudely for rotation by checking distance to the rotated point).
         var rotHandle = RotatePoint(new Point(center.X, p.Top - 16), center, RotationDegrees);
-        if (Dist(pos, rotHandle) < 10) _drag = DragMode.Rotate;
+        if (Dist(pos, rotHandle) < 9) _drag = DragMode.Rotate;
         else if (IsNearCorner(pos, p, center)) _drag = DragMode.Scale;
-        else if (p.Contains(pos)) _drag = DragMode.Move;
+        else if (p.Inflate(6).Contains(pos)) _drag = DragMode.Move;
         else _drag = DragMode.None;
         _startScale = ScalePercent;
         _startRot = RotationDegrees;

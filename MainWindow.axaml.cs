@@ -470,6 +470,8 @@ public partial class MainWindow : Window
 
     private void OnSettingChanged(object? sender, RoutedEventArgs e)
     {
+        // Keep dependent visibility (placement panel for planar wrap, etc.) in sync.
+        UpdateShapeDependentControls();
         MarkDirty();
         SchedulePreview();
     }
@@ -551,7 +553,9 @@ public partial class MainWindow : Window
 
         bool custom = shape is ShapeType.CustomStl or ShapeType.FaceRelief or ShapeType.WrapDisplacement;
         if (CustomPanel != null) CustomPanel.IsVisible = true; // always discoverable; settings only apply to Custom shapes
-        if (PlacementPanel != null) PlacementPanel.IsVisible = shape == ShapeType.FaceRelief;
+        if (PlacementPanel != null)
+            PlacementPanel.IsVisible = shape == ShapeType.FaceRelief
+                || (shape == ShapeType.WrapDisplacement && WrapUvCombo?.SelectedIndex >= 2);
         if (Preview != null) Preview.FacePickMode = custom && FacePickCheck?.IsChecked == true;
         if (custom && _previewSettings != null) SyncPlacementView(ReadSettings());
     }
