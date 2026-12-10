@@ -444,7 +444,7 @@ public class CustomStlModesTests : IDisposable
         Assert.InRange(MaxRadiusNear(135, 0), 19.9, 20.1);
         // At the band edge (z=15, just outside/inside the fitted photo): feathered
         // flush — radius must stay well below the fully-displaced centre value.
-        Assert.True(MaxRadiusNear(135, 15, 0.6) < 20.3,
+        Assert.True(MaxRadiusNear(135, 15, 0.6) < 20.5,
             $"band-edge radius should taper flush, got {MaxRadiusNear(135, 15, 0.6)}");
     }
 

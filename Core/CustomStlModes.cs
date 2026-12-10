@@ -476,6 +476,11 @@ public static class CustomStlModes
             }
             double mask = SideMask(normals[i]);
             double disp = sign * s.WrapDepth * (lum - 0.5) * mask;
+            // Planar mode displaces along the face axis, not the (averaged) vertex
+            // normal: at panel edges the averaged normal points diagonally outward
+            // and pushed vertices past the silhouette as spikes. Along the axis the
+            // silhouette stays flush and only the chosen face moves.
+            var dispDir = planarSideMask ? planarAxes.Normal : normals[i];
             // Feather at the photo edge (same as face relief) so displacement tapers
             // flush into the undisplaced surface instead of ending in a step.
             if (planarSideMask && insidePhoto)
@@ -484,7 +489,7 @@ public static class CustomStlModes
                 double ft = Math.Clamp(edgeDist / 0.10, 0, 1);
                 disp *= ft * ft * (3 - 2 * ft);
             }
-            mesh.Vertices[i] += normals[i] * (float)disp;
+            mesh.Vertices[i] += dispDir * (float)disp;
             // Per-vertex thickness for the backlit preview: dark = thick, bright = thin
             // (same convention as HeightMap), inverted when the displacement is inverted.
             // Leaving this at 0 made the backlit view blow out to pure white.
@@ -497,18 +502,25 @@ public static class CustomStlModes
             mesh.Thickness[i] = (float)(tMin + Math.Clamp(tonal, 0, 1) * (tMax - tMin));
         }
 
-        // Optional Laplacian smoothing, skipping sharp (crease) vertices.
-        for (int pass = 0; pass < Math.Max(0, s.WrapSmoothingPasses); pass++)
+        // Laplacian smoothing, skipping sharp (crease) vertices. Planar mode always
+        // gets at least two gentle passes (including rim vertices): bisection on a
+        // coarse source leaves long triangles crossing the feather band whose uneven
+        // per-vertex displacement reads as spikes/not-even surface; smoothing settles
+        // them without measurable loss at photo-feature scale.
+        int smoothingPasses = Math.Max(Math.Max(0, s.WrapSmoothingPasses), planarSideMask ? 2 : 0);
+        for (int pass = 0; pass < smoothingPasses; pass++)
         {
             var adj = Adjacency(mesh);
             var orig = mesh.Vertices.ToArray();
+            float factor = planarSideMask ? 0.35f : 0.5f;
             for (int i = 0; i < mesh.Vertices.Count; i++)
             {
-                if (sharp.Contains(i) || adj[i].Count == 0) continue;
+                if (!planarSideMask && sharp.Contains(i)) continue;
+                if (adj[i].Count == 0) continue;
                 var avg = Vector3.Zero;
                 foreach (int nb in adj[i]) avg += orig[nb];
                 avg /= adj[i].Count;
-                mesh.Vertices[i] = orig[i] + (avg - orig[i]) * 0.5f;
+                mesh.Vertices[i] = orig[i] + (avg - orig[i]) * factor;
             }
         }
 
