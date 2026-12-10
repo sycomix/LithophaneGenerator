@@ -82,12 +82,41 @@ public sealed class PhotoMapping
 /// <summary>Generators for FaceRelief (Prompt 2) and WrapDisplacement (Prompt 3).</summary>
 public static class CustomStlModes
 {
+    /// <summary>
+    /// Honours "Scale to fit MaxSize" for face-relief and wrap modes (silhouette handles
+    /// it in its own sizing). Previously the checkbox only worked for silhouette, so
+    /// objects exported at source size instead of the requested MaxSize. The imported
+    /// mesh already carries CustomStlScale; this applies the additional fit factor.
+    /// </summary>
+    private static Mesh ApplyScaleToFit(Mesh mesh, LithophaneSettings s, ref ImportReport report)
+    {
+        if (!s.CustomStlScaleToFit || s.MaxSize <= 0 || mesh.Vertices.Count == 0) return mesh;
+        var (min, max) = mesh.Bounds();
+        var size = max - min;
+        double longest = Math.Max(size.X, Math.Max(size.Y, size.Z));
+        if (longest < 1e-9) return mesh;
+        double f = s.MaxSize / longest;
+        if (Math.Abs(f - 1) < 1e-9) return mesh;
+        for (int i = 0; i < mesh.Vertices.Count; i++)
+            mesh.Vertices[i] *= (float)f;
+        for (int i = 0; i < mesh.Thickness.Count; i++)
+            mesh.Thickness[i] *= (float)f;
+        report = report with
+        {
+            Bounds = (min.X * f, max.X * f, min.Y * f, max.Y * f, min.Z * f, max.Z * f),
+            SizeMm = (size.X * f, size.Y * f, size.Z * f),
+            EffectiveScale = report.EffectiveScale * f,
+        };
+        return mesh;
+    }
+
     // ------------------------------------------------------------------ Prompt 2
 
     public static (Mesh Mesh, ImportReport Report) GenerateFaceRelief(
         GrayImage img, LithophaneSettings s, int maxNodes = int.MaxValue, CancellationToken ct = default)
     {
         var (body, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+        body = ApplyScaleToFit(body, s, ref report);
         if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
         var axes = FaceAxes.For(s.CustomStlFaceDirection);
         var (bMin, bMax) = body.Bounds();
@@ -280,6 +309,7 @@ public static class CustomStlModes
         GrayImage img, LithophaneSettings s, CancellationToken ct = default, int triangleBudget = 300_000)
     {
         var (mesh, report) = MeshImporter.Import(s.CustomStlPath, s.CustomStlScale, ct);
+        mesh = ApplyScaleToFit(mesh, s, ref report);
         if (!report.Success) throw new InvalidOperationException($"Could not import custom STL '{s.CustomStlPath}': {report.Error}");
         var notes = new List<Note>();
 

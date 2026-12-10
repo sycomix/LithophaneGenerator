@@ -472,6 +472,43 @@ public class CustomStlModesTests : IDisposable
         Assert.True(bright > 2000, $"backlit relief should glow like built-ins, bright pixels={bright}");
     }
 
+    [Fact]
+    public void FaceRelief_ScaleToFit_LongestSideEqualsMaxSize()
+    {
+        // Regression: ScaleToFit was only honoured in silhouette mode; face relief
+        // exported at source size regardless of MaxSize.
+        string path = WriteStl(OvalExtrusion(), "ovalfit.stl");
+        var white = new GrayImage(20, 20, Enumerable.Repeat(1f, 400).ToArray());
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.FaceRelief, CustomStlPath = path,
+            CustomStlFaceDirection = FaceDirection.PosZ,
+            CustomStlRaiseDepth = 5, CustomStlEmbedDepth = 0.2, CustomStlInset = 1,
+            CustomStlScaleToFit = true, MaxSize = 100,
+        };
+        var (mesh, _) = CustomStlModes.GenerateFaceRelief(white, s);
+        var (min, max) = mesh.Bounds();
+        // Source longest side X=50 -> scaled to 100; Z: 16*2 + raise 5 = 37.
+        Assert.InRange(max.X - min.X, 99, 101);
+        Assert.InRange(max.Z - min.Z, 35, 39);
+    }
+
+    [Fact]
+    public void Wrap_ScaleToFit_LongestSideEqualsMaxSize()
+    {
+        string path = WriteStl(CylinderSolid(20, 40, seg: 24, rings: 4), "wrapfit.stl");
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.WrapDisplacement, CustomStlPath = path,
+            WrapUv = WrapUvMapping.Cylindrical, WrapDepth = 0.5, WrapSubdivisions = 1,
+            CustomStlScaleToFit = true, MaxSize = 80,
+        };
+        var (mesh, _, _) = CustomStlModes.GenerateWrap(GradientX(32, 32), s, triangleBudget: 200_000);
+        var (min, max) = mesh.Bounds();
+        Assert.InRange(max.Z - min.Z, 79, 81);
+        Assert.InRange(max.X - min.X, 79, 81);
+    }
+
     // ------------------------------------------------------------ Prompt 4
 
     [Fact]
