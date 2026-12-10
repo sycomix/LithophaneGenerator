@@ -449,7 +449,7 @@ public static class CustomStlModes
         {
             if (!planarSideMask) return 1;
             double a = Vector3.Dot(normal, planarAxes.Normal);
-            double t = Math.Clamp((a - 0.1) / 0.8, 0, 1);
+            double t = Math.Clamp((a - 0.35) / 0.4, 0, 1);
             return t * t * (3 - 2 * t);
         }
         double tMax = Math.Max(0.1, s.Thickness);
