@@ -425,13 +425,13 @@ public class CustomStlModesTests : IDisposable
             WrapDepth = 4, WrapSubdivisions = 1,
         };
         var (mesh, _, _) = CustomStlModes.GenerateWrap(GradientX(64, 16), s);
-        double MaxRadiusNear(double angleDeg, double zTarget)
+        double MaxRadiusNear(double angleDeg, double zTarget, double tol = 2)
         {
             double target = angleDeg * Math.PI / 180;
             double best = 0;
             foreach (var v in mesh.Vertices)
             {
-                if (Math.Abs(v.Z - zTarget) > 2) continue;
+                if (Math.Abs(v.Z - zTarget) > tol) continue;
                 double ang = Math.Atan2(v.Y, v.X);
                 double d = Math.Abs(((ang - target + Math.PI * 3) % (2 * Math.PI)) - Math.PI);
                 if (d < 0.15) best = Math.Max(best, Math.Sqrt(v.X * v.X + v.Y * v.Y));
@@ -442,6 +442,10 @@ public class CustomStlModesTests : IDisposable
         Assert.True(MaxRadiusNear(135, 20) > 21, $"inside band radius {MaxRadiusNear(135, 20)}");
         // Outside the band (base ring z=0): neutral, original radius.
         Assert.InRange(MaxRadiusNear(135, 0), 19.9, 20.1);
+        // At the band edge (z=15, just outside/inside the fitted photo): feathered
+        // flush — radius must stay well below the fully-displaced centre value.
+        Assert.True(MaxRadiusNear(135, 15, 0.6) < 20.3,
+            $"band-edge radius should taper flush, got {MaxRadiusNear(135, 15, 0.6)}");
     }
 
     [Fact]

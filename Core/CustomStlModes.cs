@@ -449,7 +449,7 @@ public static class CustomStlModes
         {
             if (!planarSideMask) return 1;
             double a = Vector3.Dot(normal, planarAxes.Normal);
-            double t = Math.Clamp((a - 0.35) / 0.4, 0, 1);
+            double t = Math.Clamp((a - 0.1) / 0.8, 0, 1);
             return t * t * (3 - 2 * t);
         }
         double tMax = Math.Max(0.1, s.Thickness);
@@ -476,6 +476,14 @@ public static class CustomStlModes
             }
             double mask = SideMask(normals[i]);
             double disp = sign * s.WrapDepth * (lum - 0.5) * mask;
+            // Feather at the photo edge (same as face relief) so displacement tapers
+            // flush into the undisplaced surface instead of ending in a step.
+            if (planarSideMask && insidePhoto)
+            {
+                double edgeDist = Math.Min(Math.Min(pu, 1 - pu), Math.Min(pvTop, 1 - pvTop));
+                double ft = Math.Clamp(edgeDist / 0.10, 0, 1);
+                disp *= ft * ft * (3 - 2 * ft);
+            }
             mesh.Vertices[i] += normals[i] * (float)disp;
             // Per-vertex thickness for the backlit preview: dark = thick, bright = thin
             // (same convention as HeightMap), inverted when the displacement is inverted.

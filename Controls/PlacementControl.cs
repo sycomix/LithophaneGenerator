@@ -34,7 +34,7 @@ public sealed class PlacementControl : Control
 
     public PlacementControl()
     {
-        Height = 190;
+        Height = 240;
         ClipToBounds = true;
         Cursor = new Cursor(StandardCursorType.SizeAll);
     }
