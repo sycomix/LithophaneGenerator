@@ -172,6 +172,14 @@ public static class CustomStlModes
                     }
                 }
                 double relief01 = s.CustomStlReliefInversion == ReliefInversion.Inverted ? 1 - lum01 : lum01;
+                // Feather the relief at the photo edge so it tapers into the body
+                // instead of ending in a vertical cliff (a thick rectangular frame).
+                if (mapping.Inside(pu, pvTop))
+                {
+                    double edgeDist = Math.Min(Math.Min(pu, 1 - pu), Math.Min(pvTop, 1 - pvTop));
+                    double ft = Math.Clamp(edgeDist / 0.10, 0, 1);
+                    relief01 *= ft * ft * (3 - 2 * ft);
+                }
                 int k = j * nu + i;
                 valid[k] = hit;
                 relief[k] = (float)(depth * relief01);
@@ -179,6 +187,40 @@ public static class CustomStlModes
             }
         }
         ct.ThrowIfCancellationRequested();
+
+        // Feather relief near the valid-region boundary (silhouette edge / holes /
+        // gaps between parts) over ~2 mm so the shell tapers into the body instead
+        // of ending in a thick perimeter wall.
+        {
+            double avgCellMm = ((uMax - uMin) / Math.Max(1, nu - 1) + (vMax - vMin) / Math.Max(1, nv - 1)) / 2;
+            var layer = new int[nu * nv];
+            Array.Fill(layer, int.MaxValue);
+            var queue = new Queue<int>();
+            for (int k = 0; k < valid.Length; k++)
+            {
+                int ci = k % nu, cj = k / nu;
+                if (!valid[k]) { layer[k] = 0; queue.Enqueue(k); }
+                else if (ci == 0 || cj == 0 || ci == nu - 1 || cj == nv - 1)
+                { layer[k] = 1; queue.Enqueue(k); } // grid edge counts as boundary
+            }
+            while (queue.Count > 0)
+            {
+                int cur = queue.Dequeue();
+                int ci = cur % nu, cj = cur / nu;
+                foreach (var (ni, nj) in new[] { (ci - 1, cj), (ci + 1, cj), (ci, cj - 1), (ci, cj + 1) })
+                {
+                    if (ni < 0 || nj < 0 || ni >= nu || nj >= nv) continue;
+                    int nk = nj * nu + ni;
+                    if (valid[nk] && layer[nk] > layer[cur] + 1) { layer[nk] = layer[cur] + 1; queue.Enqueue(nk); }
+                }
+            }
+            for (int k = 0; k < valid.Length; k++)
+            {
+                if (!valid[k]) continue;
+                double ft = Math.Clamp(layer[k] * avgCellMm / 3.0, 0, 1);
+                relief[k] *= (float)(ft * ft * (3 - 2 * ft));
+            }
+        }
 
         var reliefMesh = BuildReliefShell(axes, nu, nv, valid, basePos, relief, embed, depth, s);
         if (reliefMesh.TriangleCount > 0 && reliefMesh.SignedVolume() < 0) reliefMesh.FlipWinding();

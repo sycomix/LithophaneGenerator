@@ -208,7 +208,7 @@
                   <ComboBoxItem Content="{l:T Face.PosX}" /><ComboBoxItem Content="{l:T Face.NegX}" /><ComboBoxItem Content="{l:T Face.PosY}" /><ComboBoxItem Content="{l:T Face.NegY}" /><ComboBoxItem Content="{l:T Face.PosZ}" /><ComboBoxItem Content="{l:T Face.NegZ}" />
                 </ComboBox>
                 <TextBlock Classes="label" Grid.Row="7" Text="{l:T Custom.RaiseDepth}" />
-                <NumericUpDown x:Name="CustomRaiseBox" Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="50" Increment="0.5" Value="5" FormatString="0.#" ValueChanged="OnSettingChanged" />
+                <NumericUpDown x:Name="CustomRaiseBox" Grid.Row="7" Grid.Column="1" Minimum="0" Maximum="50" Increment="0.5" Value="2.5" FormatString="0.#" ValueChanged="OnSettingChanged" />
                 <TextBlock Classes="label" Grid.Row="8" Text="{l:T Custom.EmbedDepth}" />
                 <NumericUpDown x:Name="CustomEmbedBox" Grid.Row="8" Grid.Column="1" Minimum="0" Maximum="20" Increment="0.1" Value="0.2" FormatString="0.##" ValueChanged="OnSettingChanged" />
                 <TextBlock Classes="label" Grid.Row="9" Text="{l:T Custom.PhotoPlacement}" />

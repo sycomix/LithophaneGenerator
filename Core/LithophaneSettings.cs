@@ -213,7 +213,7 @@ public sealed record LithophaneSettings
     /// <summary>
     /// Depth of the relief raise in mm. Positive raises bright areas (or inverted if selected).
     /// </summary>
-    public double CustomStlRaiseDepth { get; init; } = 5;
+    public double CustomStlRaiseDepth { get; init; } = 2.5;
     /// <summary>
     /// Inversion control for the relief: Normal = bright raised, Inverted = bright recessed.
     /// </summary>

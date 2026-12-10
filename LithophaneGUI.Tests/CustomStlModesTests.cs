@@ -578,6 +578,35 @@ public class CustomStlModesTests : IDisposable
         Assert.False(inGap, "relief shell must not bridge the gap between parts");
     }
 
+    [Fact]
+    public void FaceRelief_ShellTaperAtBoundary_NoThickFrame()
+    {
+        // Regression: relief ended in a vertical cliff at the shell boundary
+        // (a thick rectangular frame around the photo). With Stretch placement the
+        // photo fills the shell, so any remaining drop at the edge is the taper.
+        string path = WriteStl(OvalExtrusion(), "ovaltaper.stl");
+        var white = new GrayImage(20, 20, Enumerable.Repeat(1f, 400).ToArray());
+        var s = BaseSettings() with
+        {
+            Shape = ShapeType.FaceRelief, CustomStlPath = path,
+            CustomStlFaceDirection = FaceDirection.PosZ,
+            CustomStlRaiseDepth = 5, CustomStlEmbedDepth = 0.2, CustomStlInset = 1,
+            CustomStlPhotoPlacement = PhotoPlacement.Stretch,
+        };
+        var (mesh, _) = CustomStlModes.GenerateFaceRelief(white, s);
+        var relief = mesh.PartRanges().Single(r => r.Kind == MeshPart.CustomRelief);
+        double centreMaxZ = double.MinValue, edgeMaxZ = double.MinValue;
+        for (int i = relief.VertexStart; i < relief.VertexStart + relief.VertexCount; i++)
+        {
+            var v = mesh.Vertices[i];
+            if (Math.Abs(v.X) < 5) centreMaxZ = Math.Max(centreMaxZ, v.Z);
+            if (Math.Abs(v.X) > 23) edgeMaxZ = Math.Max(edgeMaxZ, v.Z);
+        }
+        // Centre reaches body top (8) + raise (5) = 13; edge verts taper well below that.
+        Assert.InRange(centreMaxZ, 12.5, 13.5);
+        Assert.True(edgeMaxZ < 7, $"edge should taper, got maxZ={edgeMaxZ}");
+    }
+
     // ------------------------------------------------------------ Prompt 4
 
     [Fact]
